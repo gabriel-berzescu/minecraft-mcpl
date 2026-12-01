@@ -5,6 +5,7 @@ import { inspect } from 'node:util';
 import { describe, inventoryText, vitals, xyz, sketch } from './look.js';
 import { formatEvents } from './events.js';
 import { goals, Vec3 } from './body.js';
+import { makeBuildTool } from './build.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
@@ -234,15 +235,33 @@ export function buildTools({ body, events, getFace, config }) {
     },
     {
       name: 'sleep',
-      description: 'Walk to the nearest bed within 32 m and sleep in it. Only works at night or in a thunderstorm.',
-      inputSchema: obj({}),
-      async run() { return settle(body.sleepInBed(), 10_000); },
+      description: 'Walk to a bed and sleep in it: the one at x y z (my own, if I have one), or else the nearest within 32 m. Only works at night or in a thunderstorm.',
+      inputSchema: obj({ x: num('X of the bed.'), y: num('Y.'), z: num('Z.') }),
+      async run(a) { return settle(body.sleepInBed(a.x, a.y, a.z), 15_000); },
     },
     {
       name: 'use_block',
       description: 'Walk to a block and right-click it: open a door, pull a lever, press a button.',
       inputSchema: obj({ x: num('X.'), y: num('Y.'), z: num('Z.') }, ['x', 'y', 'z']),
       async run(a) { return settle(body.useBlock(a.x, a.y, a.z), 10_000); },
+    },
+    {
+      name: 'pass_door',
+      description: 'Go through a door: the nearest one within 16 m, or the one at x y z. Opens it, steps through, closes it behind me. Walks that find no way try the nearest door by themselves, so this is for when I just want to be on the other side.',
+      inputSchema: obj({ x: num('X of the door.'), y: num('Y.'), z: num('Z.') }),
+      async run(a) { return settle(body.passDoor(a.x, a.y, a.z), 12_000); },
+    },
+    {
+      name: 'shear',
+      description: 'Shear sheep that still have wool, with the shears I carry, until I have gained the wool I asked for or no woolly sheep is in sight. The sheep are not hurt.',
+      inputSchema: obj({ count: num('How much wool to gain. Default 3 (one bed).'), color: str('Only sheep of this colour, for example white.') }),
+      async run(a) { return settle(body.shear(Math.max(1, Math.floor(a.count ?? 3)), a.color ?? null), 12_000); },
+    },
+    {
+      name: 'plant',
+      description: 'Plant saplings (or flowers and the like) I carry on free soil under open sky around me, spaced apart and away from buildings. For one exact spot use place.',
+      inputSchema: obj({ item: str('What to plant, for example oak_sapling.'), count: num('How many. Default 1.'), spacing: num('Blocks between plants. Default 4.') }, ['item']),
+      async run(a) { return settle(body.plant(a.item, Math.max(1, Math.floor(a.count ?? 1)), Math.max(1, a.spacing ?? 4)), 12_000); },
     },
     {
       name: 'attack',
@@ -287,6 +306,9 @@ export function buildTools({ body, events, getFace, config }) {
       },
     },
   ];
+
+  // Building from a plan lives in its own module.
+  tools.splice(tools.findIndex((t) => t.name === 'wait'), 0, makeBuildTool({ body, settle }));
 
   const byName = new Map(tools.map((t) => [t.name, t]));
 

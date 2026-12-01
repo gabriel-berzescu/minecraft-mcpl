@@ -13,9 +13,13 @@ export class EventLog {
     this.listeners = new Set();
   }
 
-  /** wake: worth interrupting for. Anything else is told at the next occasion. */
-  add(kind, text, { wake = false } = {}) {
-    const ev = { id: this.nextId++, t: Date.now(), kind, text, wake, pushed: false };
+  /**
+   * wake: worth ending a `wait` for. ring: worth calling a mind that is away
+   * (the bell, a push); the same as wake unless said otherwise. Anything else
+   * is told at the next occasion.
+   */
+  add(kind, text, { wake = false, ring = wake } = {}) {
+    const ev = { id: this.nextId++, t: Date.now(), kind, text, wake, ring, pushed: false };
     this.items.push(ev);
     if (this.items.length > this.max) this.items.splice(0, this.items.length - this.max);
     if (wake) for (const w of [...this.waiters]) w();

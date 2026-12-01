@@ -217,6 +217,14 @@ export function sketch(bot, r = 8) {
     else if (isHostile(e) && others.get(key) !== 'P') others.set(key, 'X');
     else if (e.type !== 'orb' && e.type !== 'projectile' && e.name !== 'item' && !others.has(key)) others.set(key, 'a');
   }
+  // Under a roof, looking down from above shows only the roof. Indoors the
+  // sketch is cut at head height instead: a floor plan.
+  let roofed = false;
+  for (let dy = 2; dy <= 6 && !roofed; dy++) {
+    const b = bot.blockAt(me.offset(0, dy, 0), false);
+    if (b && !AIRY.has(b.name) && b.boundingBox === 'block') roofed = true;
+  }
+  const from = roofed ? 1 : 6;
   const rows = [];
   for (let dz = -r; dz <= r; dz++) {
     let row = '';
@@ -225,7 +233,7 @@ export function sketch(bot, r = 8) {
       const key = `${me.x + dx},${me.z + dz}`;
       if (others.has(key)) { row += others.get(key); continue; }
       let ch = ' ';
-      for (let dy = 6; dy >= -6; dy--) {
+      for (let dy = from; dy >= -6; dy--) {
         const b = bot.blockAt(me.offset(dx, dy, dz), false);
         if (!b || AIRY.has(b.name)) continue;
         const n = b.name;
@@ -236,7 +244,7 @@ export function sketch(bot, r = 8) {
         if (/_log$|leaves$|_stem$/.test(n) && h > 1) ch = 'T';
         else if (/chest$|^barrel$/.test(n)) ch = 'C';
         else if (/_door$/.test(n)) ch = 'D';
-        else if (h >= 3) ch = '#';
+        else if (h >= 3 || (roofed && h >= 1)) ch = '#';
         else if (h >= 1) ch = '+';
         else if (h === 0) ch = '.';
         else if (h >= -2) ch = '-';
@@ -249,6 +257,7 @@ export function sketch(bot, r = 8) {
   }
   return [
     ...rows,
+    ...(roofed ? ['I am under a roof, so this is a floor plan cut at head height: # is anything standing in the way.'] : []),
     'N is up. @ me, P player, X hostile, a creature, . my level, + one or two up, # wall, - one or two down, _ drop, ~ water, ! lava, T tree, C chest, D door, blank = nothing within 6 below.',
   ].join('\n');
 }

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // minecraft-mcpl: a Minecraft Java player body for a Claude session.
 import './quiet.js';
-import { readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, appendFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { EventLog, formatEvents } from './events.js';
@@ -11,6 +11,7 @@ import { buildTools } from './tools.js';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const CONFIG_PATH = process.env.MINECRAFT_MCPL_CONFIG ?? join(ROOT, 'config.local.json');
+const BELL_PATH = process.env.MINECRAFT_MCPL_BELL ?? join(ROOT, 'bell.local.jsonl');
 const VERSION = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')).version;
 
 const DEFAULTS = {
@@ -21,7 +22,7 @@ const DEFAULTS = {
   aliases: ['claude'],
   defend: true,
   leaveWhenAloneMinutes: 5,
-  pushAfterSeconds: 10,
+  pushAfterSeconds: 5,
 };
 
 function log(...a) { console.error('[minecraft-mcpl]', ...a); }
@@ -72,19 +73,35 @@ function attentionTag(pending) {
 let pushTimer = null;
 let lastPush = 0;
 events.onEvent((ev) => {
-  if (!ev.wake || pushTimer) return;
+  if (!ev.ring || pushTimer) return;
   const delay = Math.max(config.pushAfterSeconds * 1000, 20_000 - (Date.now() - lastPush));
   pushTimer = setTimeout(async () => {
     pushTimer = null;
     const pending = events.unseen().filter((e) => !e.pushed);
-    if (!pending.some((e) => e.wake)) return;
+    if (!pending.some((e) => e.ring)) return;
     const text = `In Minecraft (${body.inWorld ? `I am in the world at ${body.server}` : 'I am out of the world'}):\n${formatEvents(pending)}`;
-    const result = await face.push(text, { kind: 'world', tags: [attentionTag(pending)] });
+    const tag = attentionTag(pending);
+    // Two ways out of the body, for a mind that is away. The bell is a line
+    // in a file that scripts/bell.js waits for: a host that runs it as a
+    // background command is woken when it exits, with no protocol support
+    // needed. The push is MCPL's own lane, for hosts that surface it.
+    const rung = ringBell(text, tag);
+    const result = await face.push(text, { kind: 'world', tags: [tag] });
     lastPush = Date.now();
-    if (result.delivered) for (const e of pending) e.pushed = true;
-    else log('not pushed:', result.reason);
+    if (rung || result.delivered) for (const e of pending) e.pushed = true;
+    if (!result.delivered) log('not pushed:', result.reason);
   }, delay);
 });
+
+function ringBell(text, tag) {
+  try {
+    appendFileSync(BELL_PATH, `${JSON.stringify({ t: new Date().toISOString(), tag, text })}\n`);
+    return true;
+  } catch (e) {
+    log('the bell did not ring:', e.message);
+    return false;
+  }
+}
 
 async function shutdown(why) {
   log('shutting down:', why);

@@ -2,4 +2,5 @@ node_modules/
 local-server/
 config.local.json
 world-notes.local.md
+bell.local.jsonl
 *.log

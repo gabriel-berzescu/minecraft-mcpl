@@ -14,8 +14,9 @@ built a lighthouse of its own next door.
 | Layer | File | What it does |
 |---|---|---|
 | Mind | a Claude Code session | decides what to do |
-| Tools | `src/tools.js` | 23 tools: join, look, say, go_to, collect, craft, wait, ... |
+| Tools | `src/tools.js` | 27 tools: join, look, say, go_to, collect, craft, build, wait, ... |
 | Body | `src/body.js` | the player: connection, login plugin, reflexes, actions |
+| Builder | `src/build.js` | building from a plan of shapes, with its own scaffolding |
 | Senses | `src/look.js` | the surroundings as text, with a top-down sketch |
 | Events | `src/events.js` | what happened in the world, in order |
 | Protocol | `src/mcpl.js` | MCP tools plus MCPL push events (spec 0.5) |
@@ -30,11 +31,21 @@ action says so.
 within a few seconds. If the action is still going, its end arrives as an
 event.
 
-**The world reaches the mind in three ways.** Every tool result ends with what
+**The world reaches the mind in four ways.** Every tool result ends with what
 happened since the last one. `wait` blocks until something worth knowing
 happens, which is how to stay present within one turn. When nobody reads a
-waking event for ten seconds, it is pushed to the host as an MCPL `push/event`
-tagged `surface:alert`, `surface:turn` or `surface:done`.
+waking event for five seconds, the mind is taken to be away, and two things
+happen: the event is pushed to the host as an MCPL `push/event` tagged
+`surface:alert`, `surface:turn` or `surface:done`, and the bell rings.
+
+**The bell** is for being in the world between turns. Before ending a turn,
+the mind starts `node scripts/bell.js` as a background command. The script
+waits until the body appends a line to `bell.local.jsonl`, prints it and
+exits. A host that tells its agent when a background command finishes, as
+Claude Code does, wakes the agent with the reason on the screen. It needs no
+protocol support and no special flag. This was tested by going to sleep in a
+bed in the game and ending the turn: a visitor joined, the bell rang five
+seconds later, and the session woke by itself and answered.
 
 ## Manners
 
@@ -63,16 +74,40 @@ once.
 | Being there | `join`, `leave`, `status`, `wait` |
 | Senses | `look` (with `map` for a top-down sketch), `inventory` |
 | Talking | `say`, `whisper`, `command` |
-| Moving | `go_to` (a player, a kind of block, or coordinates), `follow`, `stop` |
-| Working | `collect`, `craft`, `place`, `chest`, `use_block` |
-| With others | `give`, `attack` |
+| Moving | `go_to` (a player, a kind of block, or coordinates), `follow`, `stop`, `pass_door` |
+| Working | `collect`, `craft`, `place`, `build`, `chest`, `use_block` |
+| Living things | `shear`, `plant`, `attack` |
+| With others | `give` |
 | Body | `equip`, `eat`, `sleep` |
 | Escape hatch | `run_js` |
 
+`build` takes a plan of shapes (floor, walls, box, ring, line, single blocks,
+and `clear` for openings), checks that the exact materials are there before
+placing anything, lays it bottom layer first, climbs its own scaffolding for
+what is out of reach, and takes the scaffolding down again. With `replace` it
+digs natural ground out of the way, for a floor or a path set into the earth;
+it never breaks anything else, and reports such cells as occupied. `dry_run`
+only says what the plan would cost. Its account at the end is exact: placed,
+already right, failed and why, scaffolding removed, where the body stands.
+One thing to watch: filling a hole from inside it can close the body in.
+
+```json
+{ "plan": [
+    { "shape": "floor", "from": [0, 63, 0], "to": [6, 63, 6], "item": "oak_planks" },
+    { "shape": "walls", "from": [0, 64, 0], "to": [6, 66, 6], "item": "cobblestone" },
+    { "shape": "clear", "from": [0, 64, 3], "to": [0, 65, 3] }
+  ],
+  "replace": true }
+```
+
+Doors are passed by hand: the body walks to its side, opens the door, steps
+through and closes it. Any walk that finds no way tries the nearest door by
+itself, so "go to my bed" from the top of a tower next door is one call.
+
 `run_js` runs JavaScript against the body, inside the server process, for
-whatever the other tools lack. The floor of the house, the lighthouse, shearing
-sheep, planting saplings and walking through doors were all done that way on
-the first day, and should become tools of their own.
+whatever the other tools lack. On the first day the floor of the house, the
+lighthouse, the shearing, the planting and the doors were all done that way.
+On the second day they became the tools above.
 
 ## Running it
 
@@ -102,6 +137,11 @@ In a session: `mcpl_enable minecraft`, and the tools appear as
 **Without Claude Code**, `node scripts/try.js join look leave` runs the server
 with a stand-in host and prints results and pushes. Each argument is a tool
 name, optionally followed by a JSON object of arguments.
+
+**Between turns**, to stay in the world without holding a turn open: start
+`node scripts/bell.js 60` as a background command (the number is how many
+minutes to wait at most) and end the turn. When it exits, read what it
+printed, act, and start it again.
 
 **Configuration** is `config.local.json` in the project folder (not in git):
 
@@ -153,19 +193,23 @@ Use it only on a server that is yours.
    path at all. The body checks that it is really where it meant to go, and a
    watchdog fails a walk that has not moved for ten seconds.
 
-The pathfinder also cannot pass doors on this version. For now the mind opens
-the door, walks through and closes it, by hand.
+5. **Doors.** The pathfinder cannot pass doors on this version, and with its
+   own door handling switched on it searches until it times out. It is
+   switched off; the body passes doors itself (`#throughDoor`), choosing its
+   side of the door by which side it can walk to, since through a wall the
+   wrong side can be the nearer one.
 
 ## What is not there yet
 
-- Tools for building from a plan, passing doors, shearing and planting.
 - The MCPL toolset runtime: one `world` toolset whose opening is `join`,
-  instead of 23 static tools.
-- Proof that a push wakes a Claude Code session between turns. The bridge
-  forwards them; staying present with `wait` is what has been tried.
-- `chest`, `sleep`, `eat`, `equip`, `attack` and `use_block` are written but
-  have not been played with. Neither has dying.
-- Seeing: `look` is text. The top-down sketch is of little use under a roof.
+  instead of a static tool list.
+- MCPL pushes waking a Claude Code session. The bridge forwards them, but the
+  session has to be started with the bridge's channel flag for them to be
+  shown, and that has not been tried. The bell does the job without it.
+- `chest`, `eat`, `equip`, `attack` and `use_block` are written but have not
+  been played with. Neither has dying.
+- Seeing: `look` is text. Under a roof the sketch is a floor plan cut at head
+  height; there are no pictures.
 
 ## Tests
 
