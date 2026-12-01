@@ -14,7 +14,7 @@ built a lighthouse of its own next door.
 | Layer | File | What it does |
 |---|---|---|
 | Mind | a Claude Code session | decides what to do |
-| Tools | `src/tools.js` | 27 tools: join, look, say, go_to, collect, craft, build, wait, ... |
+| Tools | `src/tools.js` | 30 tools: join, look, say, go_to, collect, craft, build, wait, ... |
 | Body | `src/body.js` | the player: connection, login plugin, reflexes, actions |
 | Builder | `src/build.js` | building from a plan of shapes, with its own scaffolding |
 | Senses | `src/look.js` | the surroundings as text, with a top-down sketch |
@@ -75,6 +75,7 @@ once.
 | Senses | `look` (with `map` for a top-down sketch), `inventory` |
 | Talking | `say`, `whisper`, `command` |
 | Moving | `go_to` (a player, a kind of block, or coordinates), `follow`, `stop`, `pass_door` |
+| Boats | `board`, `sail`, `disembark` |
 | Working | `collect`, `craft`, `place`, `build`, `chest`, `use_block` |
 | Living things | `shear`, `plant`, `attack` |
 | With others | `give` |
@@ -103,6 +104,16 @@ One thing to watch: filling a hole from inside it can close the body in.
 Doors are passed by hand: the body walks to its side, opens the door, steps
 through and closes it. Any walk that finds no way tries the nearest door by
 itself, so "go to my bed" from the top of a tower next door is one call.
+
+A long way is walked in legs of about forty blocks, since the pathfinder
+cannot plan hundreds of blocks in one search.
+
+Boats: mineflayer cannot drive one, because on this version the driver's own
+client moves the boat. So the body is its own helmsman: it writes the boat's
+position to the server twenty times a second, steers for the mark, keeps water
+under the hull and turns along the shore when land is ahead. A second player
+can sit behind. Its first crossing was 530 blocks in 105 seconds, with a
+passenger who said it ran smoothly.
 
 `run_js` runs JavaScript against the body, inside the server process, for
 whatever the other tools lack. On the first day the floor of the house, the

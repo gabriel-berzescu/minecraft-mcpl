@@ -252,6 +252,24 @@ export function buildTools({ body, events, getFace, config }) {
       async run(a) { return settle(body.passDoor(a.x, a.y, a.z), 12_000); },
     },
     {
+      name: 'board',
+      description: 'Get into the nearest boat within 6 m. The first one aboard steers; a second player can sit behind.',
+      inputSchema: obj({}),
+      async run() { return body.board(); },
+    },
+    {
+      name: 'sail',
+      description: 'Steer the boat I am in to x z, about 6 blocks a second, keeping to water and going round land. It ends at the mark, or where the water ends near it.',
+      inputSchema: obj({ x: num('X.'), z: num('Z.') }, ['x', 'z']),
+      async run(a) { return settle(body.sail(a.x, a.z), 8000); },
+    },
+    {
+      name: 'disembark',
+      description: 'Get out of the boat.',
+      inputSchema: obj({}),
+      async run() { return body.disembark(); },
+    },
+    {
       name: 'shear',
       description: 'Shear sheep that still have wool, with the shears I carry, until I have gained the wool I asked for or no woolly sheep is in sight. The sheep are not hurt.',
       inputSchema: obj({ count: num('How much wool to gain. Default 3 (one bed).'), color: str('Only sheep of this colour, for example white.') }),

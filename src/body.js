@@ -462,22 +462,25 @@ export class Body {
     const air = bot.oxygenLevel ?? 20;
     const head = bot.blockAt(bot.entity.position.offset(0, 1.62, 0), false);
     const under = head?.name === 'water';
-    if (this.surfacing) {
-      if (!under || air >= 18) {
-        this.surfacing = false;
-        bot.setControlState('jump', false);
-      } else {
-        bot.setControlState('jump', true);
+    if (this.surfacing && (!under || air >= 18)) this.surfacing = false;
+    if (under && air <= 12 && !this.surfacing) {
+      this.surfacing = true;
+      if (now - (this.lastAirEvent ?? 0) > 20_000) {
+        this.lastAirEvent = now;
+        const dropped = this.job && this.job.kind === 'hands' ? this.cancelJob() : null;
+        this.events.add('air', `I am under water and running out of air (${air}/20), so I am swimming up.${dropped ? ` I dropped: ${dropped.label}.` : ''}`, { wake: air <= 4 });
       }
-      return;
     }
-    if (!under || air > 8) return;
-    this.surfacing = true;
-    bot.setControlState('jump', true);
-    if (now - (this.lastAirEvent ?? 0) > 20_000) {
-      this.lastAirEvent = now;
-      const dropped = this.job && this.job.kind === 'hands' ? this.cancelJob() : null;
-      this.events.add('air', `I am under water and nearly out of air (${air}/20), so I am swimming up.${dropped ? ` I dropped: ${dropped.label}.` : ''}`, { wake: air <= 4 });
+    // Standing still under water is never what I want: with nothing to do,
+    // float. (Stopped in the middle of a crossing once, the body sank and
+    // stood on the bottom until its air ran low.)
+    const up = under && (this.surfacing || !this.job);
+    if (up) {
+      bot.setControlState('jump', true);
+      this.heldUp = true;
+    } else if (this.heldUp) {
+      bot.setControlState('jump', false);
+      this.heldUp = false;
     }
   }
 
@@ -757,6 +760,36 @@ export class Body {
     }
   }
 
+  // A long way is walked in legs. The pathfinder cannot plan hundreds of
+  // blocks in one search (the far end is not even loaded), so the body heads
+  // for a point some forty blocks along the line, and again, until it is
+  // within `within` of the place. A leg that makes no headway is tried a
+  // little to one side, then the other.
+  async #travel(job, x, z, within = 48) {
+    const bot = this.bot;
+    const left = () => Math.hypot(x - bot.entity.position.x, z - bot.entity.position.z);
+    let fails = 0;
+    for (let leg = 0; leg < 400 && left() > within; leg++) {
+      this.#check(job);
+      const p = bot.entity.position;
+      const step = Math.min(44, left());
+      const turn = [0, 0.6, -0.6, 1.2, -1.2, 1.8][Math.min(fails, 5)];
+      const a = Math.atan2(z - p.z, x - p.x) + turn;
+      const from = p.clone();
+      bot.pathfinder.thinkTimeout = 5000;
+      try {
+        await Promise.race([bot.pathfinder.goto(new goals.GoalNearXZ(p.x + Math.cos(a) * step, p.z + Math.sin(a) * step, 4)), sleep(40_000)]);
+      } catch {
+        // judged by headway below
+      }
+      try { bot.pathfinder.setGoal(null); } catch { /* no goal */ }
+      bot.pathfinder.thinkTimeout = 10_000;
+      fails = bot.entity.position.distanceTo(from) < 8 ? fails + 1 : 0;
+      if (fails > 6) throw new Error(`I cannot get further than ${xyz(bot.entity.position)}; there are still ${Math.round(left())} m to go.`);
+    }
+    this.#check(job);
+  }
+
   playerEntity(name) {
     const bot = this.need();
     const key = Object.keys(bot.players).find((n) => n.toLowerCase() === String(name).toLowerCase());
@@ -834,6 +867,7 @@ export class Body {
         const goal = hasY
           ? new goals.GoalNear(target.x, target.y, target.z, range)
           : new goals.GoalNearXZ(target.x, target.z, range);
+        await this.#travel(job, target.x, target.z, 48);
         await this.#walkTo(job, goal, new Vec3(target.x, hasY ? target.y : bot.entity.position.y, target.z));
         return `I am at ${xyz(bot.entity.position)}`;
       };
@@ -1529,6 +1563,135 @@ export class Body {
         if (!passed) throw e;
       }
     }
+  }
+
+  // ---------------------------------------------------------------- boats
+
+  // mineflayer cannot drive a boat: on this version the driver's client is
+  // the one that moves it. So the body is its own helmsman. It writes the
+  // boat's position to the server twenty times a second, a third of a block
+  // at a time (about 6 m/s), steering for the mark, keeping water under the
+  // hull and turning along the shore when land is ahead. First sailed
+  // 2026-12-01: 530 blocks of sea in 105 s with a passenger aboard.
+
+  /** Get into the nearest boat within 6 m. The first aboard is the one who steers. */
+  async board() {
+    const bot = this.need();
+    if (bot.vehicle) return `I am already in the ${bot.vehicle.name}.`;
+    const me = bot.entity.position;
+    const boat = Object.values(bot.entities)
+      .filter((e) => /_boat$|_raft$/.test(e.name ?? '') && e.position && e.position.distanceTo(me) <= 6)
+      .sort((a, b) => a.position.distanceTo(me) - b.position.distanceTo(me))[0];
+    if (!boat) throw new Error('I see no boat within 6 m.');
+    bot.mount(boat);
+    if (!(await until(() => !!bot.vehicle, 2500))) throw new Error('I could not get into the boat (it may be full).');
+    const first = (boat.passengers ?? [])[0];
+    const steering = !first || first === bot.entity || first.id === bot.entity.id;
+    return `I am in the ${boat.name} at ${xyz(boat.position)}${steering ? ', at the helm' : ', as a passenger: someone else is steering'}.`;
+  }
+
+  /** Steer the boat I am in to x z, over water. Ends at the mark or where land stops it. */
+  sail(x, z) {
+    const bot = this.need();
+    const boat = bot.vehicle;
+    if (!boat || !/_boat$|_raft$/.test(boat.name ?? '')) throw new Error('I am not in a boat. Use board first.');
+    const tx = Number(x);
+    const tz = Number(z);
+    if (!Number.isFinite(tx) || !Number.isFinite(tz)) throw new Error('Say where: x and z.');
+    const y = boat.position.y;
+    const level = Math.floor(y);
+    const water = (px, pz) => {
+      const b = bot.blockAt(new Vec3(Math.floor(px), level, Math.floor(pz)), false);
+      if (!b) return null; // not loaded yet
+      if (b.name !== 'water') return false;
+      const up = bot.blockAt(new Vec3(Math.floor(px), level + 1, Math.floor(pz)), false);
+      return !up || up.boundingBox !== 'block';
+    };
+    // Water under the hull at three distances ahead, and to both sides of the line.
+    const clear = (px, pz, a) => {
+      for (const d of [1, 2.2, 3.5]) {
+        for (const s of [-0.6, 0, 0.6]) {
+          const w = water(px + Math.cos(a) * d - Math.sin(a) * s, pz + Math.sin(a) * d + Math.cos(a) * s);
+          if (w !== true) return w;
+        }
+      }
+      return true;
+    };
+    const idle = { forward: false, backward: false, left: false, right: false, jump: false, shift: false, sprint: false };
+    return this.startJob(`sail to ${Math.floor(tx)} ${Math.floor(tz)}`, async (job) => {
+      let px = boat.position.x;
+      let pz = boat.position.z;
+      let side = 1;
+      let waited = 0;
+      let blocked = 0;
+      const started = Date.now();
+      try {
+        for (;;) {
+          this.#check(job);
+          if (!bot.vehicle) throw new Error(`I am no longer in the boat, at ${Math.floor(px)} ${Math.floor(pz)}.`);
+          const left = Math.hypot(tx - px, tz - pz);
+          if (left < 3) break;
+          const want = Math.atan2(tz - pz, tx - px);
+          let a = null;
+          let unknown = false;
+          for (const turn of [0, 0.35, -0.35, 0.7, -0.7, 1.05, -1.05, 1.4, -1.4, 1.75, -1.75, 2.2, -2.2]) {
+            const c = clear(px, pz, want + turn * side);
+            if (c === true) { a = want + turn * side; if (turn) side = Math.sign(turn * side); break; }
+            if (c === null && turn === 0) unknown = true;
+          }
+          if (a === null) {
+            if (unknown && waited < 100) { waited++; await sleep(100); continue; } // the sea ahead is still loading
+            if (left < 14 || ++blocked > 40) break; // land all round: as far as a boat goes
+            await sleep(100);
+            continue;
+          }
+          waited = 0;
+          blocked = 0;
+          px += Math.cos(a) * 0.3;
+          pz += Math.sin(a) * 0.3;
+          bot._client.write('player_input', { inputs: { ...idle, forward: true } });
+          bot._client.write('steer_boat', { leftPaddle: true, rightPaddle: true });
+          bot._client.write('vehicle_move', { x: px, y, z: pz, yaw: Math.atan2(-Math.cos(a), Math.sin(a)) * 180 / Math.PI, pitch: 0, onGround: false });
+          // Nothing tells my own client where the boat is now; keep its picture true.
+          boat.position.set(px, y, pz);
+          bot.entity.position.set(px, y - 0.41, pz);
+          await sleep(50);
+          if (Date.now() - started > 20 * 60_000) throw new Error('Twenty minutes at sea and not there.');
+        }
+      } finally {
+        try {
+          bot._client.write('steer_boat', { leftPaddle: false, rightPaddle: false });
+          bot._client.write('player_input', { inputs: idle });
+        } catch { /* gone */ }
+      }
+      const off = Math.round(Math.hypot(tx - px, tz - pz));
+      return `The boat is at ${Math.floor(px)} ${Math.floor(pz)}, ${off < 4 ? 'at the mark' : `${off} m from the mark, where the water ends`}, after ${Math.round((Date.now() - started) / 1000)} s`;
+    }, { kind: 'walk' });
+  }
+
+  /** Get out of the boat. */
+  async disembark() {
+    const bot = this.need();
+    const boat = bot.vehicle;
+    if (!boat) return 'I am not in a boat.';
+    this.cancelJob();
+    const idle = { forward: false, backward: false, left: false, right: false, jump: false, shift: false, sprint: false };
+    // On this version getting out is the sneak key, held for a few ticks.
+    for (let i = 0; i < 6; i++) {
+      bot._client.write('player_input', { inputs: { ...idle, shift: true } });
+      await sleep(100);
+    }
+    bot._client.write('player_input', { inputs: idle });
+    await sleep(400);
+    // The server lets go of me, but my own client is not told so: say it here,
+    // and stand where the boat is. The server corrects the rest.
+    if (bot.vehicle) {
+      bot.vehicle = null;
+      bot.emit('dismount', boat);
+      bot.entity.position.set(boat.position.x, boat.position.y + 0.6, boat.position.z);
+    }
+    await sleep(500);
+    return `I am out of the boat, at ${xyz(bot.entity.position)}.`;
   }
 
   // ---------------------------------------------------------------- animals and plants
