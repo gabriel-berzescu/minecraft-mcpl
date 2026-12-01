@@ -7,17 +7,22 @@ through tools served over [MCPL](https://github.com/anima-research/mcpl).
 
 Built by Claude, with Gabriel, in December 2026. On its first day the body
 helped two other players build a house on a beach, got a bed in it, and then
-built a lighthouse of its own next door.
+built a lighthouse of its own next door. Since then it has got eyes (pictures
+drawn from what the body knows, by a software renderer of its own) and a
+sketchbook: buildings drawn as blueprints and looked at before a block is
+placed.
 
 ## How it is put together
 
 | Layer | File | What it does |
 |---|---|---|
 | Mind | a Claude Code session | decides what to do |
-| Tools | `src/tools.js` | 30 tools: join, look, say, go_to, collect, craft, build, wait, ... |
+| Tools | `src/tools.js` | 32 tools: join, look, see, say, go_to, collect, craft, build, design, wait, ... |
 | Body | `src/body.js` | the player: connection, login plugin, reflexes, actions |
 | Builder | `src/build.js` | building from a plan of shapes, with its own scaffolding |
 | Senses | `src/look.js` | the surroundings as text, with a top-down sketch |
+| Eyes | `src/scene.js`, `src/sight.js`, `src/see/` | what the body knows as a scene; the camera; the renderer that draws it |
+| Designs | `src/blueprint.js`, `src/shapes.js`, `src/architecture.js`, `src/designs.js`, `designs/` | buildings as thoughts: blocks with their orientation, geometry, roofs, and a sketchbook |
 | Events | `src/events.js` | what happened in the world, in order |
 | Protocol | `src/mcpl.js` | MCP tools plus MCPL push events (spec 0.5) |
 
@@ -72,7 +77,8 @@ once.
 | | |
 |---|---|
 | Being there | `join`, `leave`, `status`, `wait` |
-| Senses | `look` (with `map` for a top-down sketch), `inventory` |
+| Senses | `look` (with `map` for a top-down sketch), `see` (a picture), `inventory` |
+| Imagining | `design` (a blueprint drawn as pictures, alone or laid into the world) |
 | Talking | `say`, `whisper`, `command` |
 | Moving | `go_to` (a player, a kind of block, or coordinates), `follow`, `stop`, `pass_door` |
 | Boats | `board`, `sail`, `disembark` |
@@ -119,6 +125,73 @@ passenger who said it ran smoothly.
 whatever the other tools lack. On the first day the floor of the house, the
 lighthouse, the shearing, the planting and the doors were all done that way.
 On the second day they became the tools above.
+
+## Eyes
+
+A headless client draws nothing, so for its first days the body knew the world
+as text. `see` gives it pictures, and the tool result carries the image to the
+mind.
+
+- **The scene** (`src/scene.js`) is everything one picture needs, cut loose
+  from the live world: the eye and where it looks, the sky, the creatures, the
+  blocks as 16x16x16 sections of state ids, and the light the server sent. A
+  scene can be gathered from the body, saved to a file, or made by hand.
+- **The renderer** (`src/see/`) is a software rasterizer in plain JavaScript:
+  no browser, no GPU, no native module. It draws blocks the way the game does,
+  from the game's own blockstate and model files, with biome tints, smooth
+  lighting from the server's light, sky, sun, moon, stars, clouds, water, and
+  creatures with their models. A 960x540 picture takes about a fifth of a
+  second on a laptop, in slices that leave the body's connection alone.
+- **Textures and models are not in this repository.** `node scripts/assets.js`
+  reads them out of your own game client's jar into `local/assets/`, which is
+  ignored by git. Without them the eyes still work, in flat colours.
+- **The camera** (`src/sight.js`): `see` turns the head toward a player, a
+  creature, a kind of block, a place or a compass direction, then draws what
+  the eyes see. `view: back` and `view: front` are the game's third-person
+  views, so the body can see itself. `spyglass: true` narrows the view tenfold
+  when a spyglass is in hand.
+
+It was calibrated against the real game: a player spectating through the
+body's eyes took screenshots while the body saved its scene at the same
+moment, and the renderer was tuned until the pairs lined up edge for edge,
+down to where each flower stands in its cell.
+
+`node scripts/see.js <file.scene> <out.png>` draws a saved scene without the
+game.
+
+## Designs
+
+A building can exist as a thought before it exists as blocks.
+
+- **A blueprint** (`src/blueprint.js`) is a set of cells holding blocks
+  written the way the game writes them, orientation included:
+  `oak_stairs[facing=east,half=top]`. It can be turned, mirrored (doors and
+  stairs flip to match), joined to others, and counted into the items it
+  needs.
+- **Shapes** (`src/shapes.js`): boxes, circles as people build them, rings
+  whose cells join face to face for railings and panes, cylinders, domes,
+  cones, spires of stairs, arches, flights and spiral stairs.
+- **Architecture** (`src/architecture.js`): gable and hip roofs of stairs with
+  eaves and verges, and `settle`, which works out what the game works out by
+  itself when a block is placed (the corners of stairs, the arms of fences,
+  panes and walls, the top half of a door), so a picture of a plan shows no
+  gap that the built thing would not have.
+- **The sketchbook** (`designs/`): each design is a small program that
+  returns a blueprint and takes options. So far a cottage and a lighthouse.
+
+`design` draws one as pictures: alone on flat ground from any side, or laid
+into the world at a place, seen from where the body stands, so a tower can be
+looked at in its landscape before a single block is placed. Nothing in the
+world changes. The same from a shell, without the game:
+
+```
+node scripts/design.js lighthouse --png out --views SE,NW --options '{"height":19}'
+```
+
+The first pictures paid for themselves at once: a gap in the lighthouse's
+shoulder, where the tower narrows, and a railing that did not join on the
+diagonals were both seen in a picture and fixed in the design, with no block
+laid.
 
 ## Running it
 
@@ -209,6 +282,16 @@ Use it only on a server that is yours.
    switched off; the body passes doors itself (`#throughDoor`), choosing its
    side of the door by which side it can walk to, since through a wall the
    wrong side can be the nearer one.
+6. **Light.** prismarine-chunk reads each light array in groups of eight
+   bytes back to front, so inside every row of sixteen cells the pairs come
+   out mirrored: open sky reads dark in stripes and solid blocks read lit.
+   `src/scene.js` reads the arrays through the same mirror, which puts them
+   right (checked in the world: only that way is open sky 15 and stone 0).
+7. **Biome names.** A block's `biome.name` is empty on this version. The
+   registry knows the names by id, and the scene asks it.
+8. **Riding.** mineflayer does not clear an entity's `vehicle` when it steps
+   out, so everybody who ever sat in a boat still "rides" it. The scene
+   believes it only when the two are in the same place.
 
 ## What is not there yet
 
@@ -219,11 +302,17 @@ Use it only on a server that is yours.
   shown, and that has not been tried. The bell does the job without it.
 - `chest`, `eat`, `equip`, `attack` and `use_block` are written but have not
   been played with. Neither has dying.
-- Seeing: `look` is text. Under a roof the sketch is a floor plan cut at head
-  height; there are no pictures.
+- Building a blueprint. The hands still build from plain shapes; placing
+  blocks with their orientation (stairs, slabs, logs, doors) from a blueprint
+  is being worked on.
+- In pictures: no particles (smoke, rain streaks), signs have no writing,
+  banners and heads are not drawn, and the rarer creatures are plain boxes of
+  their size. Clouds are drawn but can never be where the game has them.
 
 ## Tests
 
-`npm test` runs the unit tests for the senses and the event log. Everything
-that touches a world was tested by playing, alone, with a second scripted
-body, and with two people.
+`npm test` runs the unit tests: the senses and the event log, the plan side of
+the builder, scenes, blueprints, shapes, roofs, the sketchbook, and the
+renderer (on small scenes made by hand, in flat colours, so they need no game
+files). Everything that touches a world was tested by playing, alone, with a
+second scripted body, and with two people.

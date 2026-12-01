@@ -6,6 +6,8 @@ import { describe, inventoryText, vitals, xyz, sketch } from './look.js';
 import { formatEvents } from './events.js';
 import { goals, Vec3 } from './body.js';
 import { makeBuildTool } from './build.js';
+import { takePicture, pictureDesign } from './sight.js';
+import { designNames } from './designs.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
@@ -73,6 +75,40 @@ export function buildTools({ body, events, getFace, config }) {
       async run(a) {
         const bot = body.need();
         return describe(bot, { radius: Math.min(64, Math.max(4, a.radius ?? 24)), map: !!a.map });
+      },
+    },
+    {
+      name: 'see',
+      description: 'See the world as a picture, drawn from where I stand: the blocks, the light, the sky, the creatures and players in view. First my head turns toward what I name (others see it turn), then the picture is taken. Use look for facts and coordinates, see for how a place looks: shapes, colours, whether a build reads well from a distance.',
+      inputSchema: obj({
+        toward: str('What to turn to first: a player or kind of creature in sight (cow, birch_boat), a kind of block (campfire), "x y z", or a direction (north, NE, up, down). Default: where my head already points.'),
+        pitch: num('Degrees above (+) or below (-) the horizon, with a direction or alone.'),
+        view: { type: 'string', enum: ['eyes', 'back', 'front'], description: 'eyes: what I see (default). back: from 4 blocks behind me, with me in the picture. front: from 4 blocks in front, looking back at me.' },
+        spyglass: bool('Look through the spyglass in my hand: ten times closer.'),
+        width: num('Picture width in pixels, 320 to 1920. Default 960; the height follows at 16:9.'),
+      }),
+      async run(a) {
+        const shot = await takePicture(body.need(), a);
+        return { text: shot.text, images: [shot.png] };
+      },
+    },
+    {
+      name: 'design',
+      description: 'Look at one of my designs before anything is built. A design is a file in designs/ that draws a building as a blueprint; this draws it as pictures, alone on flat ground from one or more sides, or laid into the world at a place so I see it in its landscape. It also tells its size and the materials it needs. Nothing in the world changes. Without a name it lists my designs.',
+      inputSchema: obj({
+        name: str('The design, for example cottage.'),
+        options: { type: 'object', description: 'Options the design takes (its file says which), for example {"width": 11}.' },
+        views: str('Where the camera stands around it, up to four, comma separated: N, NE, E, SE, S, SW, W, NW, top. With at, "eyes" is from where I stand. Default SE (or eyes with at).'),
+        at: str('"x y z": lay it into the world with its lowest north-west corner there, to see it in place.'),
+        time: str('Light: dawn, morning, noon, afternoon, sunset, night. Default mid-morning, or the hour it is when shown in place.'),
+        elevation: num('How high the camera is, in degrees above the horizon. Default 22.'),
+        zoom: num('More than 1 comes closer. Default 1 (the whole design fits).'),
+        width: num('Picture width in pixels, 320 to 1920. Default 960.'),
+      }),
+      async run(a) {
+        if (!a.name) return `My designs: ${designNames().join(', ') || 'none yet'}.`;
+        const shown = await pictureDesign(body.inWorld ? body.bot : null, { design: a.name, options: a.options, views: a.views, at: a.at, time: a.time, elevation: a.elevation, zoom: a.zoom, width: a.width, version: config.version });
+        return { text: shown.text, images: shown.pngs };
       },
     },
     {
@@ -334,9 +370,13 @@ export function buildTools({ body, events, getFace, config }) {
     const tool = byName.get(name);
     if (!tool) return { text: `There is no tool called ${name}.`, isError: true };
     let text;
+    let images;
     let isError = false;
     try {
-      text = await tool.run(args ?? {});
+      // A tool answers with text, or with { text, images } when it has pictures (PNG buffers).
+      const out = await tool.run(args ?? {});
+      if (out && typeof out === 'object') ({ text, images } = out);
+      else text = out;
     } catch (e) {
       isError = true;
       text = String(e?.message ?? e);
@@ -345,7 +385,7 @@ export function buildTools({ body, events, getFace, config }) {
       const news = events.take();
       if (news.length) text = `${text ? `${text}\n\n` : ''}${formatEvents(news)}`;
     }
-    return { text: text || 'Done.', isError };
+    return { text: text || 'Done.', isError, ...(images?.length ? { images } : {}) };
   }
 
   return {

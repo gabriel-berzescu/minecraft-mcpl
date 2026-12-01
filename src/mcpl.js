@@ -13,7 +13,7 @@ export class McplFace {
    * @param {string} o.name
    * @param {string} o.version
    * @param {Array<{name:string, description:string, inputSchema:object}>} o.tools
-   * @param {(name:string, args:object) => Promise<{text:string, isError?:boolean}>} o.onCall
+   * @param {(name:string, args:object) => Promise<{text:string, isError?:boolean, images?:Buffer[]}>} o.onCall   images are PNGs
    * @param {(...a:unknown[]) => void} o.log
    */
   constructor({ name, version, tools, onCall, log }) {
@@ -110,7 +110,10 @@ export class McplFace {
           .then((out) => {
             if (conn.isClosed) return;
             conn.sendResponse(req.id, {
-              content: [{ type: 'text', text: out.text }],
+              content: [
+                { type: 'text', text: out.text },
+                ...(out.images ?? []).map((png) => ({ type: 'image', data: png.toString('base64'), mimeType: 'image/png' })),
+              ],
               ...(out.isError ? { isError: true } : {}),
             });
           });
