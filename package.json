@@ -1,0 +1,23 @@
+{
+  "name": "minecraft-mcpl",
+  "version": "0.1.0",
+  "description": "A Minecraft Java player body for a Claude session, served over MCPL",
+  "type": "module",
+  "private": true,
+  "main": "./src/index.js",
+  "scripts": {
+    "start": "node src/index.js --stdio",
+    "try": "node scripts/try.js",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "@animalabs/mcpl-core": "^0.4.0",
+    "mineflayer": "^4.39.0",
+    "mineflayer-pathfinder": "^2.4.5",
+    "prismarine-nbt": "^2.0.0",
+    "vec3": "^0.1.10"
+  },
+  "engines": {
+    "node": ">=22.12.0"
+  }
+}

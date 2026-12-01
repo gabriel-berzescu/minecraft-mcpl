@@ -1,0 +1,1419 @@
+// The body: a Minecraft Java player. Reflexes live here and run without the
+// mind (eating, fighting back, looking at whoever speaks). Everything else is
+// an action the mind asks for. Long actions are jobs: they run in the
+// background and report through the event log when they end.
+
+import mineflayer from 'mineflayer';
+import pathfinderPkg from 'mineflayer-pathfinder';
+import vec3Pkg from 'vec3';
+import nbt from 'prismarine-nbt';
+import { whereFrom, xyz, clock, isHostile } from './look.js';
+
+const { pathfinder, Movements, goals } = pathfinderPkg;
+const Vec3 = vec3Pkg.Vec3 ?? vec3Pkg;
+
+export { goals, Vec3 };
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** True as soon as the condition holds, false after ms. */
+async function until(condition, ms) {
+  const end = Date.now() + ms;
+  for (;;) {
+    if (condition()) return true;
+    if (Date.now() >= end) return false;
+    await sleep(50);
+  }
+}
+
+const BAD_FOOD = new Set(['rotten_flesh', 'spider_eye', 'poisonous_potato', 'pufferfish', 'chicken', 'suspicious_stew', 'golden_apple', 'enchanted_golden_apple', 'chorus_fruit']);
+const SCAFFOLD = ['dirt', 'cobblestone'];
+const NATURAL =/^(stone|deepslate|granite|diorite|andesite|tuff|calcite|dirt|coarse_dirt|rooted_dirt|grass_block|podzol|mycelium|mud|clay|sand|red_sand|gravel|sandstone|red_sandstone|netherrack|basalt|blackstone|end_stone|snow|snow_block|ice|packed_ice|moss_block|dripstone_block|short_grass|tall_grass|fern|large_fern|dead_bush|vine)$|_leaves$|_ore$/;
+const REPLACEABLE =/^(air|cave_air|void_air|water|lava|short_grass|tall_grass|grass|fern|large_fern|snow|dead_bush|vine|seagrass|tall_seagrass|fire)$/;
+
+/** Text out of whatever shape a server sends a chat component in (string, JSON, NBT). */
+export function flattenText(x) {
+  if (x == null) return '';
+  if (typeof x === 'string') {
+    const s = x.trim();
+    if ((s.startsWith('{') || s.startsWith('[') || s.startsWith('"')) && s.length > 1) {
+      try { return flattenText(JSON.parse(s)); } catch { /* plain text that looks like JSON */ }
+    }
+    return x;
+  }
+  if (typeof x === 'number' || typeof x === 'boolean') return String(x);
+  if (Array.isArray(x)) return x.map(flattenText).join('');
+  if (typeof x === 'object') {
+    if (typeof x.toString === 'function' && x.toString !== Object.prototype.toString) {
+      const s = x.toString();
+      if (s && s !== '[object Object]') return s;
+    }
+    if ('type' in x && 'value' in x && Object.keys(x).length <= 3) return flattenText(x.value); // NBT tag
+    let out = '';
+    if (x.text != null) out += flattenText(x.text);
+    else if (x[''] != null) out += flattenText(x['']);
+    else if (x.translate != null) out += flattenText(x.translate) + (x.with ? ` ${flattenText(x.with)}` : '');
+    if (x.extra != null) out += flattenText(x.extra);
+    return out;
+  }
+  return '';
+}
+
+function explain(e) {
+  const name = e?.name ?? '';
+  const msg = String(e?.message ?? e ?? '');
+  if (name === 'NoPath' || /no path/i.test(msg)) return 'I found no way to get there without digging or building.';
+  if (name === 'Timeout' || /took to long|timeout/i.test(msg)) return 'Working out the path took too long; it may be too far or blocked.';
+  if (name === 'GoalChanged' || name === 'PathStopped' || /goal was changed|path was stopped/i.test(msg)) return 'The walk was interrupted.';
+  return msg;
+}
+
+export class Body {
+  /**
+   * @param {object} o
+   * @param {object} o.config  host, port, username, version, aliases, loginPassword, defend, leaveWhenAloneMinutes
+   * @param {import('./events.js').EventLog} o.events
+   * @param {(...a:unknown[]) => void} o.log
+   * @param {(password:string) => void} [o.savePassword]
+   */
+  constructor({ config, events, log, savePassword }) {
+    this.config = config;
+    this.events = events;
+    this.log = log;
+    this.savePassword = savePassword ?? (() => {});
+    this.bot = null;
+    this.state = 'offline';
+    this.server = null;
+    this.job = null;
+    this.jobSeq = 0;
+    this.leaving = false;
+    this.login = { asked: false, done: false, lastAnswer: 0, note: null };
+    this.spawnedAt = 0;
+    this.lastHealth = 20;
+    this.lastHurtEvent = 0;
+    this.lastFightEvent = 0;
+    this.lastSwing = 0;
+    this.lastGaze = 0;
+    this.eating = false;
+    this.busyHands = false;
+    this.dayPart = null;
+    this.aloneSince = null;
+    this.dead = false;
+    this.reflexTimer = null;
+    this.lastKick = null;
+  }
+
+  get inWorld() { return this.state === 'in-world' && !!this.bot?.entity; }
+
+  need() {
+    if (!this.inWorld) throw new Error(this.state === 'connecting' ? 'I am still connecting.' : 'I am not in the world. Use join first.');
+    return this.bot;
+  }
+
+  others() {
+    const bot = this.bot;
+    if (!bot?.players) return [];
+    return Object.keys(bot.players).filter((n) => n !== bot.username);
+  }
+
+  // ---------------------------------------------------------------- joining
+
+  async join({ host, port, username, version } = {}) {
+    if (this.bot) throw new Error(`I am already ${this.state === 'in-world' ? `in the world at ${this.server}` : this.state}. Use leave first.`);
+    const c = this.config;
+    const opts = {
+      host: host ?? c.host,
+      port: Number(port ?? c.port),
+      username: username ?? c.username,
+      version: version ?? c.version,
+      auth: 'offline',
+      hideErrors: true,
+      checkTimeoutInterval: 60_000,
+    };
+    this.server = `${opts.host}:${opts.port}`;
+    this.state = 'connecting';
+    this.leaving = false;
+    this.lastKick = null;
+    this.login = { asked: false, done: false, lastAnswer: 0, note: null };
+    this.healthKnown = false;
+    const bot = mineflayer.createBot(opts);
+    this.bot = bot;
+    bot.loadPlugin(pathfinder);
+    this.#wire(bot);
+    try {
+      await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('the server did not let me in within 45 s')), 45_000);
+        const fail = (e) => { clearTimeout(timer); reject(e); };
+        bot.once('spawn', () => { clearTimeout(timer); resolve(); });
+        bot.once('kicked', (reason) => fail(new Error(`the server refused me: ${flattenText(reason)}`)));
+        bot.once('error', (e) => fail(new Error(`could not connect to ${this.server}: ${e?.code ?? e?.message ?? e}`)));
+        bot.once('end', (reason) => fail(new Error(`the connection closed before I was in (${this.lastKick ?? reason})`)));
+      });
+    } catch (e) {
+      this.#drop(bot);
+      throw e;
+    }
+    this.state = 'in-world';
+    this.spawnedAt = Date.now();
+    this.lastHealth = bot.health ?? 20;
+    this.dead = false;
+    this.aloneSince = null;
+    // The real client's width is the 32-bit float 0.6, so its half is a hair
+    // more than the 0.3 prismarine-physics uses. With 0.3 the body stops
+    // 1.2e-8 inside any wall it touches, as the server sees it, and Paper
+    // silently puts it back every tick: it can never climb out of water or
+    // slide along a wall. Measured on Paper 1.21.11, 2026-12-01.
+    if (bot.physics && bot.physics.playerHalfWidth === 0.3) bot.physics.playerHalfWidth = Math.fround(0.6) / 2;
+    bot.pathfinder.setMovements(this.#movements());
+    this.reflexTimer = setInterval(() => this.#reflexes(), 500);
+    // A login plugin asks within a second or two of spawning. Wait for that
+    // exchange to settle, or for silence that says there is no such plugin.
+    const deadline = Date.now() + 15_000;
+    while (Date.now() < deadline && this.bot === bot) {
+      if (this.login.done) break;
+      if (!this.login.asked && Date.now() - this.spawnedAt > 4000) break;
+      await sleep(200);
+    }
+    if (this.bot !== bot) throw new Error(`I was dropped right after joining (${this.lastKick ?? 'connection closed'}).`);
+    if (this.login.asked && !this.login.done) this.login.note = 'The login plugin asked for a password and has not confirmed mine yet.';
+    return this.login;
+  }
+
+  async leave(message) {
+    const bot = this.bot;
+    if (!bot) return false;
+    this.leaving = true;
+    this.cancelJob();
+    if (message && this.inWorld) {
+      try { bot.chat(message); await sleep(400); } catch { /* going anyway */ }
+    }
+    try { bot.quit('leaving'); } catch { /* already gone */ }
+    this.#drop(bot);
+    return true;
+  }
+
+  #drop(bot) {
+    if (this.reflexTimer) { clearInterval(this.reflexTimer); this.reflexTimer = null; }
+    if (this.job) { this.job.cancelled = true; this.job = null; }
+    if (bot) {
+      try { bot.removeAllListeners(); } catch { /* nothing to remove */ }
+      try { bot.on('error', () => {}); } catch { /* keep late socket errors quiet */ }
+      try { bot._client?.on?.('error', () => {}); } catch { /* same */ }
+      try { bot.end?.(); } catch { /* already closed */ }
+    }
+    if (!bot || this.bot === bot) {
+      this.bot = null;
+      this.state = 'offline';
+    }
+  }
+
+  // ---------------------------------------------------------------- wiring
+
+  #wire(bot) {
+    bot.on('error', (e) => this.log('bot error:', e?.message ?? e));
+    bot.on('kicked', (reason) => { this.lastKick = flattenText(reason); });
+    bot.on('end', (reason) => {
+      if (this.bot !== bot) return;
+      const wasIn = this.state === 'in-world';
+      const why = this.lastKick ? `kicked: ${this.lastKick}` : String(reason ?? 'connection closed');
+      this.#drop(bot);
+      if (wasIn && !this.leaving) this.events.add('disconnected', `I am out of the world (${why}).`, { wake: true });
+    });
+    bot.on('resourcePack', () => { try { bot.acceptResourcePack(); } catch { /* optional */ } });
+    bot._client.on('packet', (data, meta) => {
+      if (meta.name !== 'show_dialog') return;
+      try { this.#loginDialog(bot, data, meta.state); } catch (e) { this.log('login dialog:', e?.message ?? e); }
+    });
+
+    bot.on('chat', (username, message) => {
+      if (!username || username === bot.username) return;
+      this.#heard(bot, username, message, false);
+    });
+    bot.on('whisper', (username, message) => {
+      if (!username || username === bot.username) return;
+      this.#heard(bot, username, message, true);
+    });
+    bot.on('messagestr', (text, position, _json, sender) => {
+      if (position === 'game_info') return;
+      // A player's chat line arrives through 'chat' / 'whisper'. Here: what the
+      // server itself says. Only that may trigger the login answer.
+      const fromPlayer = position === 'chat' || (sender && sender !== '00000000-0000-0000-0000-000000000000');
+      if (fromPlayer) return;
+      this.#system(bot, String(text ?? ''));
+    });
+
+    bot.on('playerJoined', (player) => {
+      if (!player?.username || player.username === bot.username) return;
+      if (this.state !== 'in-world' || Date.now() - this.spawnedAt < 3000) return;
+      this.aloneSince = null;
+      this.events.add('player', `${player.username} joined the game.`, { wake: true });
+    });
+    bot.on('playerLeft', (player) => {
+      if (!player?.username || player.username === bot.username) return;
+      if (this.state !== 'in-world') return;
+      const left = this.others().filter((n) => n !== player.username);
+      this.events.add('player', `${player.username} left the game.${left.length ? '' : ' Nobody else is here now.'}`, { wake: left.length === 0 });
+    });
+
+    bot.on('health', () => this.#health(bot));
+    bot.on('death', () => {
+      this.dead = true;
+      const p = bot.entity?.position;
+      this.cancelJob();
+      this.events.add('death', `I died${p ? ` at ${xyz(p)}` : ''}. Whatever I carried is on the ground there for about five minutes.`, { wake: true });
+    });
+    bot.on('spawn', () => {
+      if (!this.dead) return;
+      this.dead = false;
+      this.lastHealth = 20;
+      const p = bot.entity?.position;
+      this.events.add('respawn', `I am back${p ? ` at ${xyz(p)}` : ''}.`);
+    });
+    bot.on('time', () => {
+      const t = bot.time?.timeOfDay;
+      if (t == null) return;
+      const part = /\((\w+)\)/.exec(clock(t))?.[1];
+      if (part === this.dayPart) return;
+      const first = this.dayPart === null;
+      this.dayPart = part;
+      if (first) return;
+      if (part === 'dusk') this.events.add('time', 'The sun is setting.');
+      else if (part === 'day') this.events.add('time', 'It is morning.');
+    });
+    bot.on('rain', () => {
+      if (this.state !== 'in-world' || Date.now() - this.spawnedAt < 5000) return;
+      this.events.add('weather', bot.isRaining ? 'It started to rain.' : 'The rain stopped.');
+    });
+    bot.on('wake', () => this.events.add('sleep', 'I woke up.', { wake: true }));
+  }
+
+  #heard(bot, username, message, whisper) {
+    const text = String(message ?? '');
+    const entity = bot.players?.[username]?.entity;
+    const me = bot.entity?.position;
+    const near = !!(entity && me && entity.position.distanceTo(me) <= 24);
+    const names = [bot.username, ...(this.config.aliases ?? [])].filter(Boolean).map((n) => n.toLowerCase());
+    const lower = text.toLowerCase();
+    const mention = names.some((n) => lower.includes(n));
+    // On a small server every line is for everyone: a friend calling from
+    // thirty blocks away without saying my name still means me.
+    const few = this.others().length <= Number(this.config.everyLineWakesUpTo ?? 5);
+    const wake = whisper || mention || near || few;
+    const where = entity && me ? ` (${whereFrom(me, entity.position)})` : '';
+    this.events.add(
+      whisper ? 'whisper' : 'chat',
+      whisper ? `${username} whispers to me: ${text}` : `<${username}> ${text}${near ? '' : where || ' (out of sight)'}`,
+      { wake },
+    );
+    if (entity && near && !this.job && !this.busyHands) {
+      bot.lookAt(entity.position.offset(0, entity.height ?? 1.62, 0)).catch(() => {});
+      this.lastGaze = Date.now();
+    }
+  }
+
+  #system(bot, text) {
+    const t = text.trim();
+    if (!t) return;
+    if (this.#loginPlugin(bot, t)) return;
+    if (/ (joined|left) the game$/.test(t)) return; // told through playerJoined / playerLeft
+    this.events.add('server', `[server] ${t}`, { wake: false });
+  }
+
+  // The login plugin (AuthMe and its relatives) speaks in server messages.
+  // Returns true when the message belonged to that exchange.
+  #loginPlugin(bot, t) {
+    const lower = t.toLowerCase();
+    const now = Date.now();
+    const okLogin = /(successful(ly)? (login|logged)|logged in|login successful|already logged in|session (login|reconnect))/i.test(t);
+    const okRegister = /(successfully registered|registration (successful|complete)|registered successfully)/i.test(t);
+    if (okLogin || okRegister) {
+      this.login.asked = true;
+      this.login.done = true;
+      this.login.doneAt = now;
+      if (okRegister) this.login.registered = true;
+      this.login.note = this.login.registered ? 'Registered and logged in with the login plugin.' : 'Logged in with the login plugin.';
+      return true;
+    }
+    // The plugin's greeting lines right after a login are not news.
+    if (this.login.done) return now - (this.login.doneAt ?? 0) < 1500;
+    const wantsRegister = lower.includes('/register');
+    const wantsLogin = lower.includes('/login') || /\/l\s+<?password/i.test(t);
+    if (!wantsRegister && !wantsLogin) {
+      if (/wrong password|incorrect password/i.test(t)) {
+        this.login.note = `The login plugin says my password is wrong: "${t}"`;
+        this.events.add('login', this.login.note, { wake: true });
+        return true;
+      }
+      return false;
+    }
+    this.login.asked = true;
+    if (now - this.login.lastAnswer < 3000) return true;
+    this.login.lastAnswer = now;
+    const pw = this.#password();
+    // Never logged, never put in an event: the password only goes to the server.
+    try {
+      if (wantsRegister && !wantsLogin) bot.chat(`/register ${pw} ${pw}`);
+      else bot.chat(`/login ${pw}`);
+    } catch (e) {
+      this.log('login answer failed:', e?.message ?? e);
+    }
+    return true;
+  }
+
+  #password() {
+    let pw = this.config.loginPassword;
+    if (!pw) {
+      pw = [...crypto.getRandomValues(new Uint8Array(18))].map((b) => 'abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789'[b % 56]).join('');
+      this.config.loginPassword = pw;
+      this.savePassword(pw);
+    }
+    return pw;
+  }
+
+  // Newer AuthMe builds (6.x, Paper jar) can ask through a dialog form instead
+  // of chat, and by default they do it before the player is let into the
+  // world. A client answers a dialog with a custom_click_action packet.
+  // Only AuthMe's own login and register forms are answered; any other
+  // dialog is left alone.
+  #loginDialog(bot, data, state) {
+    const d = data?.dialog;
+    const tag = d?.type === 'compound' ? d
+      : d?.data?.type === 'compound' ? d.data
+        : Object.values(d ?? {}).find((v) => v?.type === 'compound');
+    if (!tag) return;
+    const dialog = nbt.simplify(tag);
+    const actions = dialog.actions ?? [dialog.action, dialog.yes, dialog.no].filter(Boolean);
+    const ids = actions.map((a) => a?.action?.id).filter((x) => typeof x === 'string');
+    const submit = ids.find((x) => /^authme:[a-z0-9_.-]*(login|register)\/submit$/.test(x));
+    if (!submit) return;
+    this.login.asked = true;
+    const now = Date.now();
+    if (now - this.login.lastAnswer < 3000) return;
+    this.login.lastAnswer = now;
+    const pw = this.#password();
+    const values = {};
+    for (const input of dialog.inputs ?? []) {
+      if (typeof input?.key !== 'string') continue;
+      values[input.key] = /^(password|confirm)/i.test(input.key) ? pw : '';
+    }
+    const packetId = clickActionId(bot, state);
+    if (packetId == null) {
+      this.login.note = 'The login plugin asked through a dialog, and I do not know how to answer one on this game version.';
+      return;
+    }
+    // minecraft-protocol 1.68 encodes this packet wrongly, so it is written by hand:
+    // packet id, the action's identifier, then a length-prefixed nameless NBT compound of strings.
+    const idBytes = Buffer.from(submit, 'utf8');
+    const payload = stringCompound(values);
+    bot._client.writeRaw(Buffer.concat([varint(packetId), varint(idBytes.length), idBytes, varint(payload.length), payload]));
+  }
+
+  #health(bot) {
+    const h = bot.health ?? 20;
+    const now = Date.now();
+    // The first reading after joining says how I arrived, not that I was hit.
+    if (!this.healthKnown) { this.healthKnown = true; this.lastHealth = h; return; }
+    if (h < this.lastHealth - 0.4 && h > 0) {
+      const lost = this.lastHealth - h;
+      const me = bot.entity.position;
+      let attacker = null;
+      for (const e of Object.values(bot.entities)) {
+        if (e === bot.entity || !e.position || !isHostile(e)) continue;
+        const d = e.position.distanceTo(me);
+        if (d < 8 && (!attacker || d < attacker.d)) attacker = { name: e.name, d };
+      }
+      const serious = h <= 8 || lost >= 6;
+      if (serious || now - this.lastHurtEvent > 6000) {
+        this.lastHurtEvent = now;
+        const who = attacker ? ` A ${attacker.name} is ${attacker.d < 1.6 ? 'right next to me' : `${Math.round(attacker.d)} m away`}.` : '';
+        this.events.add('hurt', `I was hurt: health ${Math.round(h)}/20.${who}`, { wake: h <= 10 || lost >= 6 });
+      }
+    }
+    this.lastHealth = h;
+  }
+
+  // ---------------------------------------------------------------- reflexes
+
+  #reflexes() {
+    const bot = this.bot;
+    if (!bot || !this.inWorld || this.dead) return;
+    const now = Date.now();
+    try {
+      this.#breathe(bot, now);
+      this.#defend(bot, now);
+      this.#eatIfHungry(bot);
+      this.#gaze(bot, now);
+      this.#aloneCheck(now);
+    } catch (e) {
+      this.log('reflex error:', e?.message ?? e);
+    }
+  }
+
+  // Under water with the air running out: swim up, whatever else is going on.
+  #breathe(bot, now) {
+    const air = bot.oxygenLevel ?? 20;
+    const head = bot.blockAt(bot.entity.position.offset(0, 1.62, 0), false);
+    const under = head?.name === 'water';
+    if (this.surfacing) {
+      if (!under || air >= 18) {
+        this.surfacing = false;
+        bot.setControlState('jump', false);
+      } else {
+        bot.setControlState('jump', true);
+      }
+      return;
+    }
+    if (!under || air > 8) return;
+    this.surfacing = true;
+    bot.setControlState('jump', true);
+    if (now - (this.lastAirEvent ?? 0) > 20_000) {
+      this.lastAirEvent = now;
+      const dropped = this.job && this.job.kind === 'hands' ? this.cancelJob() : null;
+      this.events.add('air', `I am under water and nearly out of air (${air}/20), so I am swimming up.${dropped ? ` I dropped: ${dropped.label}.` : ''}`, { wake: air <= 4 });
+    }
+  }
+
+  #hostilesWithin(bot, radius) {
+    const me = bot.entity.position;
+    const out = [];
+    for (const e of Object.values(bot.entities)) {
+      if (e === bot.entity || !e.position || !isHostile(e)) continue;
+      const d = e.position.distanceTo(me);
+      if (d <= radius) out.push({ e, d });
+    }
+    return out.sort((a, b) => a.d - b.d);
+  }
+
+  #weapon(bot) {
+    return bot.inventory.items()
+      .filter((it) => /_sword$|_axe$/.test(it.name))
+      .sort((a, b) => weaponRank(b.name) - weaponRank(a.name))[0] ?? null;
+  }
+
+  // What a player does without thinking when something hostile is close:
+  // run when outmatched, otherwise hit back. Either way, work that needs the
+  // hands is dropped, and the mind is told.
+  #defend(bot, now) {
+    if (this.config.defend === false || this.fleeing) return;
+    const near = this.#hostilesWithin(bot, 8);
+    if (!near.length) return;
+    const weapon = this.#weapon(bot);
+    const pressing = near.filter((n) => n.d <= 4);
+    const creeper = near.some((n) => n.e.name === 'creeper' && n.d <= 5);
+    const health = bot.health ?? 20;
+    const outmatched = pressing.length > 0 && (health <= 8 || (!weapon && (pressing.length >= 2 || health <= 14)));
+    // A walk the mind chose is already a way out; anything else gives way to running.
+    if ((creeper || outmatched) && this.job?.kind !== 'walk') { this.#flee(bot, near, now, !!weapon); return; }
+
+    const target = near[0];
+    if (target.d > 3.6) return;
+    const job = this.job;
+    const walking = job && (job.kind === 'walk' || job.kind === 'follow' || job.kind === 'fight');
+    if (job && !walking) {
+      this.cancelJob();
+      this.lastFightEvent = now;
+      this.events.add('fight', `A ${target.e.name} attacked me, so I stopped what I was doing (${job.label}) and I am fighting back.`, { wake: true });
+    } else if (now - this.lastFightEvent > 20_000) {
+      this.lastFightEvent = now;
+      this.events.add('fight', `A ${target.e.name} is on me; I am fighting back.`);
+    }
+    if (now - this.lastSwing < 650 || this.eating) return;
+    this.lastSwing = now;
+    if (weapon && bot.heldItem?.type !== weapon.type) bot.equip(weapon, 'hand').catch(() => {});
+    // While walking somewhere the path owns where I look; a swing needs no turn.
+    if (!walking) bot.lookAt(target.e.position.offset(0, (target.e.height ?? 1.6) * 0.8, 0), true).catch(() => {});
+    try { bot.attack(target.e); } catch { /* it moved out of reach */ }
+  }
+
+  #flee(bot, near, now, armed) {
+    const counts = new Map();
+    for (const n of near) counts.set(n.e.name, (counts.get(n.e.name) ?? 0) + 1);
+    const who = [...counts.entries()].map(([name, c]) => (c > 1 ? `${c} ${name}s` : `a ${name}`)).join(' and ');
+    const dropped = this.cancelJob();
+    this.fleeing = true;
+    if (now - (this.lastFleeEvent ?? 0) > 15_000) {
+      this.lastFleeEvent = now;
+      const why = near.some((n) => n.e.name === 'creeper' && n.d <= 5) ? 'a creeper is about to blow'
+        : `I am ${armed ? '' : 'unarmed and '}at health ${Math.round(bot.health)}/20`;
+      this.events.add('flee', `Running from ${who}: ${why}.${dropped ? ` I dropped: ${dropped.label}.` : ''}`, { wake: true });
+    }
+    const job = this.startJob(`get away from ${who}`, async (j) => {
+      for (let leg = 0; leg < 8; leg++) {
+        const threats = this.#hostilesWithin(bot, 14);
+        if (!threats.length) break;
+        const me = bot.entity.position;
+        let ax = 0;
+        let az = 0;
+        for (const t of threats) { ax += me.x - t.e.position.x; az += me.z - t.e.position.z; }
+        let len = Math.hypot(ax, az);
+        if (len < 0.01) { const a = Math.random() * Math.PI * 2; ax = Math.cos(a); az = Math.sin(a); len = 1; }
+        const tx = me.x + (ax / len) * 14;
+        const tz = me.z + (az / len) * 14;
+        try {
+          await Promise.race([bot.pathfinder.goto(new goals.GoalNearXZ(tx, tz, 2)), sleep(4500)]);
+        } catch { /* blocked that way; the next leg picks a new line */ }
+        this.#check(j);
+      }
+      const left = this.#hostilesWithin(bot, 14).length;
+      return `I am at ${xyz(bot.entity.position)}, health ${Math.round(bot.health)}/20${left ? `, and ${left} hostile creature${left > 1 ? 's are' : ' is'} still within 14 m` : ', and nothing hostile is near'}`;
+    }, { kind: 'flee' });
+    job.promise.finally(() => { this.fleeing = false; });
+  }
+
+  #eatIfHungry(bot) {
+    if (this.eating || this.busyHands || bot.targetDigBlock) return;
+    const hungry = bot.food <= 14 || (bot.health < 12 && bot.food < 20);
+    if (!hungry) return;
+    const food = this.#bestFood(bot);
+    if (!food) return;
+    this.eat(food).catch(() => {});
+  }
+
+  #bestFood(bot) {
+    const foods = bot.registry.foodsByName ?? {};
+    return bot.inventory.items()
+      .filter((it) => foods[it.name] && !BAD_FOOD.has(it.name))
+      .sort((a, b) => (foods[b.name].foodPoints ?? 0) - (foods[a.name].foodPoints ?? 0))[0] ?? null;
+  }
+
+  async eat(item) {
+    const bot = this.need();
+    const food = item ?? this.#bestFood(bot);
+    if (!food) throw new Error('I have nothing good to eat.');
+    if (bot.food >= 20) throw new Error('I am not hungry.');
+    if (this.eating) return food.name;
+    this.eating = true;
+    const before = bot.heldItem;
+    try {
+      await bot.equip(food, 'hand');
+      await bot.consume();
+    } finally {
+      this.eating = false;
+      if (before && bot.heldItem?.type !== before.type) {
+        const again = bot.inventory.items().find((it) => it.type === before.type);
+        if (again) bot.equip(again, 'hand').catch(() => {});
+      }
+    }
+    return food.name;
+  }
+
+  #gaze(bot, now) {
+    if (this.job || this.busyHands || this.eating || now - this.lastGaze < 2500) return;
+    if (bot.pathfinder?.isMoving?.()) return;
+    const me = bot.entity.position;
+    let nearest = null;
+    for (const e of Object.values(bot.entities)) {
+      if (e === bot.entity || e.type !== 'player' || !e.position) continue;
+      const d = e.position.distanceTo(me);
+      if (d <= 6 && (!nearest || d < nearest.d)) nearest = { e, d };
+    }
+    if (!nearest) return;
+    this.lastGaze = now;
+    bot.lookAt(nearest.e.position.offset(0, nearest.e.height ?? 1.62, 0)).catch(() => {});
+  }
+
+  // A player who is playing stays; a body standing alone on an empty server
+  // is what the host forbids. So when everyone else has gone, I go too.
+  #aloneCheck(now) {
+    const minutes = Number(this.config.leaveWhenAloneMinutes ?? 5);
+    if (!(minutes > 0)) return;
+    if (this.others().length > 0) { this.aloneSince = null; return; }
+    if (this.aloneSince === null) { this.aloneSince = now; return; }
+    if (now - this.aloneSince < minutes * 60_000) return;
+    this.aloneSince = null;
+    this.events.add('alone', `Nobody else has been here for ${minutes} minutes, so I left the world.`, { wake: true });
+    this.leave().catch(() => {});
+  }
+
+  // ---------------------------------------------------------------- jobs
+
+  #movements({ dig = false, build = false } = {}) {
+    const bot = this.bot;
+    const m = new Movements(bot);
+    m.canDig = dig;
+    m.allow1by1towers = build;
+    m.allowParkour = true;
+    m.allowSprinting = true;
+    m.canOpenDoors = true;
+    if (!build) m.scafoldingBlocks = [];
+    if (dig) {
+      // Digging a way through is for the ground, never for what someone
+      // built: on 2026-12-01 a path dug straight down through the floor we
+      // had just laid. Only natural terrain may be broken on the way.
+      for (const b of Object.values(bot.registry.blocksByName)) {
+        if (!NATURAL.test(b.name)) m.blocksCantBreak.add(b.id);
+      }
+    }
+    return m;
+  }
+
+  startJob(label, fn, opts = {}) {
+    const bot = this.need();
+    this.cancelJob();
+    const job = { id: ++this.jobSeq, label, kind: opts.kind ?? 'hands', startedAt: Date.now(), cancelled: false, done: false, promise: null };
+    this.job = job;
+    bot.pathfinder.setMovements(this.#movements(opts));
+    job.promise = (async () => {
+      try {
+        const result = await fn(job);
+        job.done = true;
+        if (this.job === job) this.job = null;
+        if (!job.cancelled) this.events.add('job', `Done: ${label}.${result ? ` ${String(result).replace(/\.$/, '')}.` : ''}`, { wake: true });
+      } catch (e) {
+        job.done = true;
+        if (this.job === job) this.job = null;
+        if (!job.cancelled) this.events.add('job', `Could not finish: ${label}. ${explain(e)}`, { wake: true });
+      } finally {
+        if (this.bot === bot && this.inWorld && !this.job) {
+          try { bot.pathfinder.setGoal(null); } catch { /* no goal */ }
+        }
+      }
+    })();
+    return job;
+  }
+
+  cancelJob() {
+    const job = this.job;
+    const bot = this.bot;
+    if (!job) return null;
+    job.cancelled = true;
+    this.job = null;
+    if (bot) {
+      try { bot.pathfinder.setGoal(null); } catch { /* no goal */ }
+      try { bot.pathfinder.stop?.(); } catch { /* not walking */ }
+      try { if (bot.targetDigBlock) bot.stopDigging(); } catch { /* not digging */ }
+      try { bot.clearControlStates(); } catch { /* fine */ }
+    }
+    return job;
+  }
+
+  #check(job) {
+    if (job.cancelled) { const e = new Error('cancelled'); e.name = 'PathStopped'; throw e; }
+    if (!this.inWorld) throw new Error('I am no longer in the world.');
+  }
+
+  // A walk that ends: the pathfinder's own promise never settles when the
+  // body is held in place, so a watchdog fails it after ten still seconds.
+  async #walk(job, goal) {
+    this.#check(job);
+    const bot = this.bot;
+    let timer = null;
+    const stuck = new Promise((_, reject) => {
+      let last = bot.entity.position.clone();
+      let since = Date.now();
+      timer = setInterval(() => {
+        const p = bot.entity?.position;
+        if (!p || job.cancelled) return;
+        const working = !!bot.targetDigBlock || bot.pathfinder.isMining?.() || bot.pathfinder.isBuilding?.();
+        if (working || p.distanceTo(last) > 0.4) { last = p.clone(); since = Date.now(); return; }
+        if (Date.now() - since > 10_000) {
+          try { bot.pathfinder.setGoal(null); } catch { /* no goal */ }
+          reject(new Error(`I am stuck at ${xyz(p)}: ten seconds of trying and I have not moved.`));
+        }
+      }, 1000);
+    });
+    try {
+      await Promise.race([bot.pathfinder.goto(goal), stuck]);
+    } finally {
+      clearInterval(timer);
+    }
+    this.#check(job);
+    // The pathfinder's promise also resolves when it found no path at all
+    // (an empty path counts as "nothing to do"). Being there is the only proof.
+    if (typeof goal.isEnd === 'function' && !goal.isEnd(bot.entity.position.floored())) {
+      const e = new Error('no path');
+      e.name = 'NoPath';
+      throw e;
+    }
+  }
+
+  playerEntity(name) {
+    const bot = this.need();
+    const key = Object.keys(bot.players).find((n) => n.toLowerCase() === String(name).toLowerCase());
+    if (!key) throw new Error(`${name} is not online. Online: ${this.others().join(', ') || 'nobody'}.`);
+    const entity = bot.players[key].entity;
+    if (!entity) throw new Error(`${key} is online but too far away for me to see (beyond the view distance). Ask where they are, or go by coordinates.`);
+    return { name: key, entity };
+  }
+
+  blockIds(name) {
+    const bot = this.need();
+    const all = Object.values(bot.registry.blocksByName);
+    const wanted = String(name).toLowerCase().trim().replace(/^minecraft:/, '').replace(/\s+/g, '_');
+    const exact = all.filter((b) => b.name === wanted);
+    if (exact.length) return exact.map((b) => b.id);
+    const loose = all.filter((b) => b.name.endsWith(`_${wanted}`) || b.name === `${wanted}s` || (wanted.endsWith('s') && b.name.endsWith(`_${wanted.slice(0, -1)}`)));
+    if (loose.length) return loose.map((b) => b.id);
+    throw new Error(`I know no block called "${name}".`);
+  }
+
+  itemByName(name) {
+    const bot = this.need();
+    const wanted = String(name).toLowerCase().trim().replace(/^minecraft:/, '').replace(/\s+/g, '_');
+    const it = bot.registry.itemsByName[wanted];
+    if (!it) throw new Error(`I know no item called "${name}".`);
+    return it;
+  }
+
+  carried(name) {
+    const bot = this.need();
+    const def = this.itemByName(name);
+    return bot.inventory.items().filter((it) => it.type === def.id);
+  }
+
+  /** Walk somewhere. target: {player} | {x,y,z} | {x,z} | {block} */
+  goTo(target, { range = 2, dig = false, build = false } = {}) {
+    const bot = this.need();
+    let label;
+    let run;
+    if (target.player) {
+      const { name, entity } = this.playerEntity(target.player);
+      label = `go to ${name}`;
+      run = async (job) => {
+        bot.pathfinder.setGoal(new goals.GoalFollow(entity, Math.max(1, range)), true);
+        const started = Date.now();
+        let lastPos = bot.entity.position.clone();
+        let lastMoved = Date.now();
+        for (;;) {
+          await sleep(250);
+          this.#check(job);
+          if (!entity.isValid && !bot.players[name]?.entity) throw new Error(`I lost sight of ${name}.`);
+          const d = bot.entity.position.distanceTo(entity.position);
+          if (d <= Math.max(1, range) + 1.2) break;
+          if (bot.entity.position.distanceTo(lastPos) > 0.3) { lastPos = bot.entity.position.clone(); lastMoved = Date.now(); }
+          if (Date.now() - lastMoved > 12_000) throw new Error(`I cannot find a way to ${name} from here (${whereFrom(bot.entity.position, entity.position)}).`);
+          if (Date.now() - started > 180_000) throw new Error(`${name} is still ${Math.round(d)} m away after three minutes.`);
+        }
+        bot.pathfinder.setGoal(null);
+        return `I am next to ${name} at ${xyz(bot.entity.position)}`;
+      };
+    } else if (target.block) {
+      const ids = this.blockIds(target.block);
+      const found = bot.findBlock({ matching: ids, maxDistance: 64 });
+      if (!found) throw new Error(`I see no ${target.block} within 64 m.`);
+      label = `go to the ${found.name} at ${xyz(found.position)}`;
+      run = async (job) => {
+        const p = found.position;
+        await this.#walk(job, new goals.GoalGetToBlock(p.x, p.y, p.z));
+        return `I am at ${xyz(bot.entity.position)}`;
+      };
+    } else if (Number.isFinite(target.x) && Number.isFinite(target.z)) {
+      const hasY = Number.isFinite(target.y);
+      label = `go to ${Math.floor(target.x)}${hasY ? ` ${Math.floor(target.y)}` : ''} ${Math.floor(target.z)}`;
+      run = async (job) => {
+        const goal = hasY
+          ? new goals.GoalNear(target.x, target.y, target.z, range)
+          : new goals.GoalNearXZ(target.x, target.z, range);
+        await this.#walk(job, goal);
+        return `I am at ${xyz(bot.entity.position)}`;
+      };
+    } else {
+      throw new Error('Say where: a player, a block name, or x and z (y is optional).');
+    }
+    return this.startJob(label, run, { dig, build, kind: 'walk' });
+  }
+
+  follow(player, distance = 3) {
+    const bot = this.need();
+    const { name, entity } = this.playerEntity(player);
+    return this.startJob(`follow ${name}`, async (job) => {
+      let target = entity;
+      bot.pathfinder.setGoal(new goals.GoalFollow(target, Math.max(1, distance)), true);
+      let lostSince = null;
+      for (;;) {
+        await sleep(1000);
+        this.#check(job);
+        const cur = bot.players[name]?.entity;
+        if (cur && cur !== target) {
+          // They went out of view and came back as a new entity.
+          target = cur;
+          bot.pathfinder.setGoal(new goals.GoalFollow(target, Math.max(1, distance)), true);
+        }
+        if (!cur) {
+          lostSince ??= Date.now();
+          if (Date.now() - lostSince > 10_000) throw new Error(`I lost sight of ${name}.`);
+        } else {
+          lostSince = null;
+        }
+      }
+    }, { kind: 'follow' });
+  }
+
+  /** Find blocks of a kind, mine them, pick up what drops. */
+  collect(blockName, count = 1, { dig = false } = {}) {
+    const bot = this.need();
+    const ids = this.blockIds(blockName);
+    if (!bot.findBlock({ matching: ids, maxDistance: 48 })) throw new Error(`I see no ${blockName} within 48 m.`);
+    return this.startJob(`collect ${count} ${blockName}`, async (job) => {
+      const before = this.#counts(bot);
+      const skipped = new Set();
+      let mined = 0;
+      let lastProblem = null;
+      let failsInARow = 0;
+      // A tree is cut whole (Gabriel's rule, 2026-12-01: "sa taiem pana sus").
+      // Once a log is down, the logs above it in the same trunk come next,
+      // and the count is not allowed to stop the work halfway up.
+      let trunk = null;
+      const hanging = [];
+      const inTrunk = (p) => trunk && p.x === trunk.x && p.z === trunk.z;
+      // Leaving a trunk: take my scaffolding down and gather what fell.
+      const leaveTrunk = async () => {
+        if (!trunk) return;
+        const t = trunk;
+        trunk = null;
+        await this.#takeDownPillar(bot, t.groundY);
+        await sleep(300);
+        await this.#pickUp(job, new Vec3(t.x, t.groundY, t.z), 6, t.already);
+      };
+      for (let tries = 0; tries < count * 4 + 30; tries++) {
+        this.#check(job);
+        const me = bot.entity.position;
+        const spots = bot.findBlocks({ matching: ids, maxDistance: 48, count: 64 })
+          .filter((p) => !skipped.has(p.toString()))
+          // A log is only taken from a tree. A log with no leaves over its
+          // trunk is somebody's post or beam (our house has log corners).
+          .filter((p) => !/_log$/.test(bot.blockAt(p, false)?.name ?? '') || inTrunk(p) || isTreeLog(bot, p))
+          // The trunk I am on first, bottom up. Then nearest first, where a block
+          // at my own height beats one up a tree or down a shaft.
+          .sort((a, b) => (inTrunk(a) ? -1000 + a.y : reachCost(me, a)) - (inTrunk(b) ? -1000 + b.y : reachCost(me, b)));
+        if (!spots.length) break;
+        if (failsInARow >= 5) break;
+        if (trunk && !inTrunk(spots[0])) await leaveTrunk();
+        if (mined >= count && !inTrunk(spots[0])) break;
+        const pos = spots[0];
+        const block = bot.blockAt(pos);
+        if (!block) { skipped.add(pos.toString()); continue; }
+        const tool = bot.pathfinder.bestHarvestTool(block);
+        if (block.harvestTools && !(tool && block.harvestTools[tool.type])) {
+          const need = Object.keys(block.harvestTools).map((id) => bot.registry.items[id]?.name).filter(Boolean);
+          throw new Error(`${block.name} needs a tool I do not have (one of: ${need.slice(0, 4).join(', ')}).`);
+        }
+        try {
+          const goal = goals.GoalLookAtBlock
+            ? new goals.GoalLookAtBlock(pos, bot.world, { reach: 4.5 })
+            : new goals.GoalGetToBlock(pos.x, pos.y, pos.z);
+          await this.#walk(job, goal);
+        } catch (e) {
+          if (job.cancelled) throw e;
+          lastProblem = explain(e);
+          skipped.add(pos.toString());
+          if (inTrunk(pos)) {
+            // Too high to reach from the ground: up on my own scaffold.
+            if (await this.#cutFromScaffold(job, bot, pos, ids, dig)) mined++;
+            else hanging.push(pos); // said in the result
+          } else {
+            failsInARow++;
+          }
+          continue;
+        }
+        const fresh = bot.blockAt(pos);
+        if (!fresh || !ids.includes(fresh.type)) continue;
+        // What already lies on the ground is not mine to take: it may be a
+        // friend's. Only drops that appear after I dig are picked up.
+        const already = new Set(Object.values(bot.entities).filter((e) => e.name === 'item').map((e) => e.id));
+        this.busyHands = true;
+        try {
+          if (tool) await bot.equip(tool, 'hand');
+          await bot.dig(fresh, true);
+          mined++;
+          failsInARow = 0;
+          if (/_log$|_stem$/.test(fresh.name) && !inTrunk(pos)) {
+            trunk = { x: pos.x, z: pos.z, groundY: Math.floor(bot.entity.position.y), already };
+          }
+        } catch (e) {
+          if (job.cancelled) throw e;
+          lastProblem = String(e?.message ?? e);
+          skipped.add(pos.toString());
+          continue;
+        } finally {
+          this.busyHands = false;
+        }
+        await sleep(400);
+        await this.#pickUp(job, pos, 5, already);
+      }
+      await leaveTrunk();
+      const gained = this.#gained(before, this.#counts(bot));
+      if (!mined) throw new Error(lastProblem ?? `I could not reach any ${blockName}.`);
+      const short = mined < count ? ` (wanted ${count}; ${lastProblem ?? 'no more in reach'})` : '';
+      const tops = hanging.length
+        ? ` Left hanging, out of my reach: ${hanging.length} log${hanging.length > 1 ? 's' : ''} (${hanging.slice(0, 4).map((p) => xyz(p)).join('; ')}).`
+        : '';
+      return `Mined ${mined}${short}. Picked up: ${gained || 'nothing yet'}.${tops}`;
+    }, { dig });
+  }
+
+  // One log that cannot be reached from the ground: climb a pillar of my own
+  // dirt or cobblestone until it can be seen, and cut it. The pillar comes
+  // down again in #takeDownPillar when the trunk is finished.
+  async #cutFromScaffold(job, bot, pos, ids, dig) {
+    const scaffold = SCAFFOLD.filter((n) => this.carried(n).length);
+    if (!scaffold.length) return false;
+    const m = this.#movements({ build: true });
+    m.scafoldingBlocks = scaffold.map((n) => bot.registry.itemsByName[n].id);
+    bot.pathfinder.setMovements(m);
+    try {
+      await this.#walk(job, new goals.GoalLookAtBlock(pos, bot.world, { reach: 4.5 }));
+      const b = bot.blockAt(pos);
+      if (!b || !ids.includes(b.type)) return false;
+      this.busyHands = true;
+      try {
+        const tool = bot.pathfinder.bestHarvestTool(b);
+        if (tool) await bot.equip(tool, 'hand');
+        await bot.dig(b, true);
+      } finally {
+        this.busyHands = false;
+      }
+      return true;
+    } catch (e) {
+      if (job.cancelled) throw e;
+      return false;
+    } finally {
+      if (this.bot === bot && this.inWorld) bot.pathfinder.setMovements(this.#movements({ dig }));
+    }
+  }
+
+  // Dig my own pillar out from under me, down to the level I climbed from.
+  async #takeDownPillar(bot, groundY) {
+    for (let i = 0; i < 16; i++) {
+      const under = bot.blockAt(bot.entity.position.offset(0, -1, 0));
+      if (!under || !SCAFFOLD.includes(under.name) || under.position.y < groundY) return;
+      this.busyHands = true;
+      try {
+        await bot.dig(under, true);
+      } catch {
+        return;
+      } finally {
+        this.busyHands = false;
+      }
+      await sleep(650);
+    }
+  }
+
+  async #pickUp(job, near, radius, notMine = new Set()) {
+    const bot = this.bot;
+    for (let i = 0; i < 6; i++) {
+      this.#check(job);
+      const drop = Object.values(bot.entities)
+        .filter((e) => e.name === 'item' && !notMine.has(e.id) && e.position && e.position.distanceTo(near) <= radius)
+        .sort((a, b) => a.position.distanceTo(bot.entity.position) - b.position.distanceTo(bot.entity.position))[0];
+      if (!drop) return;
+      const p = drop.position;
+      try {
+        await Promise.race([
+          bot.pathfinder.goto(new goals.GoalNear(p.x, p.y, p.z, 0.6)),
+          sleep(6000).then(() => { try { bot.pathfinder.setGoal(null); } catch { /* fine */ } }),
+        ]);
+      } catch {
+        return;
+      }
+      await sleep(250);
+    }
+  }
+
+  #counts(bot) {
+    const m = new Map();
+    for (const it of bot.inventory.items()) m.set(it.name, (m.get(it.name) ?? 0) + it.count);
+    return m;
+  }
+
+  #gained(before, after) {
+    const out = [];
+    for (const [name, n] of after) {
+      const d = n - (before.get(name) ?? 0);
+      if (d > 0) out.push(`${name} x${d}`);
+    }
+    return out.join(', ');
+  }
+
+  /** Craft now if I can; walks to a crafting table within 32 m when the recipe needs one. */
+  craft(itemName, count = 1) {
+    const bot = this.need();
+    const candidates = this.#craftable(itemName);
+    const asked = candidates.length === 1 ? candidates[0].name : String(itemName);
+    return this.startJob(`craft ${count} ${asked}`, async (job) => {
+      // A family such as "planks" means whichever kind I can make now.
+      const firstWith = (table) => {
+        for (const d of candidates) {
+          const r = bot.recipesFor(d.id, null, 1, table);
+          if (r.length) return { def: d, recipes: r };
+        }
+        return null;
+      };
+      let table = null;
+      let pick = firstWith(null);
+      if (!pick) {
+        const tableId = bot.registry.blocksByName.crafting_table?.id;
+        // The nearest table, measured by me, not by the search order.
+        const tables = tableId != null ? bot.findBlocks({ matching: tableId, maxDistance: 32, count: 8 }) : [];
+        const mine = bot.entity.position;
+        tables.sort((a, b) => a.distanceTo(mine) - b.distanceTo(mine));
+        table = tables.length ? bot.blockAt(tables[0]) : null;
+        if (table) pick = firstWith(table);
+        if (!pick) {
+          // Say what is missing for the variant I am closest to.
+          let best = null;
+          for (const d of candidates) {
+            for (const recipe of bot.recipesAll(d.id, null, true)) {
+              const needs = this.#ingredients(bot, recipe);
+              const shortfall = needs.reduce((n, x) => n + Math.max(0, x.need - x.have), 0);
+              if (!best || shortfall < best.shortfall) best = { def: d, recipe, needs, shortfall };
+            }
+          }
+          if (!best) throw new Error(`${asked} cannot be crafted (it may be smelted, found or traded).`);
+          const lacking = best.needs.filter((n) => n.have < n.need).map((n) => `${n.name} (have ${n.have}, need ${n.need})`);
+          const needsTable = best.recipe.requiresTable && !table;
+          throw new Error([
+            lacking.length ? `For ${best.def.name} I lack: ${lacking.join(', ')}.` : null,
+            needsTable ? 'It needs a crafting table and I see none within 32 m.' : null,
+          ].filter(Boolean).join(' ') || `I cannot craft ${asked} right now.`);
+        }
+        const p = table.position;
+        // Already within arm's reach: no walk needed.
+        if (bot.entity.position.distanceTo(p.offset(0.5, 0.5, 0.5)) > 3.5) {
+          await this.#walk(job, new goals.GoalGetToBlock(p.x, p.y, p.z));
+        }
+      }
+      const def = pick.def;
+      const recipe = pick.recipes[0];
+      const per = recipe.result?.count ?? 1;
+      const times = Math.max(1, Math.ceil(count / per));
+      const before = this.#counts(bot);
+      this.busyHands = true;
+      let made = 0;
+      const have = () => this.#counts(bot).get(def.name) ?? 0;
+      try {
+        let left = times;
+        while (left > 0) {
+          this.#check(job);
+          const again = bot.recipesFor(def.id, null, 1, table);
+          if (!again.length) break;
+          const n0 = have();
+          const got = await this.#craftByHand(bot, again[0], table, Math.min(left, 16));
+          const gained = have() - n0;
+          if (!got || gained <= 0) break;
+          made += gained;
+          left -= Math.max(1, Math.round(gained / per));
+        }
+      } finally {
+        this.busyHands = false;
+      }
+      if (!made) throw new Error(`I could not craft ${def.name}.`);
+      const now = (this.#counts(bot).get(def.name) ?? 0);
+      const short = made < count ? `, then ran out of materials (wanted ${count})` : '';
+      return `Made ${now - (before.get(def.name) ?? 0)} ${def.name}${short}; I have ${now}`;
+    });
+  }
+
+  // Crafting by hand, one paced click at a time. mineflayer's own bot.craft
+  // fires its clicks without waiting, and Paper 1.21.11 answers every click
+  // with a full resync of the window, which lands in the middle of the
+  // sequence: results stay uncollected in the output slot, or nothing is made
+  // at all. So: pick up a stack, right-click one item into each grid slot the
+  // recipe names (`rounds` times for that many crafts), put the rest back,
+  // wait for the server to show the result, shift-click it out.
+  async #craftByHand(bot, recipe, table, rounds) {
+    const pace = 190;
+    const win = table ? await bot.openBlock(bot.blockAt(table.position)) : bot.inventory;
+    const width = table ? 3 : 2;
+    const invStart = table ? 10 : 9;
+    const gridSlots = table ? [1, 2, 3, 4, 5, 6, 7, 8, 9] : [1, 2, 3, 4];
+    const click = async (slot, button, mode) => { await bot.clickWindow(slot, button, mode); await sleep(pace); };
+    try {
+      // Which grid slot wants which item.
+      const wants = new Map(); // item id -> [grid slots]
+      const want = (id, slot) => { if (id != null && id >= 0) wants.set(id, [...(wants.get(id) ?? []), slot]); };
+      if (recipe.inShape) {
+        recipe.inShape.forEach((row, r) => row.forEach((cell, c) => want(cell?.id, 1 + r * width + c)));
+      } else {
+        (recipe.ingredients ?? []).forEach((ing, i) => want(ing?.id, gridSlots[i]));
+      }
+      for (const [id, slots] of wants) {
+        let placed = slots.map(() => 0);
+        for (let guard = 0; guard < 12 && placed.some((n) => n < rounds); guard++) {
+          const source = win.slots.findIndex((s, i) => i >= invStart && s && s.type === id);
+          if (source < 0) break;
+          await click(source, 0, 0); // pick the stack up
+          for (let k = 0; k < slots.length; k++) {
+            while (placed[k] < rounds && win.selectedItem) { await click(slots[k], 1, 0); placed[k]++; }
+          }
+          if (win.selectedItem) await click(source, 0, 0); // the rest goes back
+        }
+        rounds = Math.min(rounds, ...placed);
+        if (rounds <= 0) return false;
+      }
+      const ready = await until(() => win.slots[0] && win.slots[0].type === recipe.result.id, 1500);
+      if (!ready) return false;
+      await click(0, 0, 1); // shift-click: every craft the grid holds, straight into the inventory
+      await until(() => !win.slots[0], 800);
+      return true;
+    } finally {
+      // Nothing stays behind: not on the cursor, not in the grid.
+      try {
+        if (win.selectedItem) {
+          const empty = win.slots.findIndex((s, i) => i >= invStart && !s);
+          if (empty >= 0) await click(empty, 0, 0);
+        }
+        if (table) {
+          bot.closeWindow(win); // the server hands grid leftovers back on close
+          await sleep(pace);
+        } else {
+          for (const slot of gridSlots) if (win.slots[slot]) await click(slot, 0, 1);
+        }
+      } catch { /* the window is already gone */ }
+    }
+  }
+
+  /** The item, or every item of a family ("planks" is every kind of planks). */
+  #craftable(name) {
+    const bot = this.need();
+    const wanted = String(name).toLowerCase().trim().replace(/^minecraft:/, '').replace(/\s+/g, '_');
+    const exact = bot.registry.itemsByName[wanted];
+    if (exact) return [exact];
+    const family = Object.values(bot.registry.itemsByName).filter((it) => it.name.endsWith(`_${wanted}`));
+    if (!family.length) throw new Error(`I know no item called "${name}".`);
+    return family;
+  }
+
+  #ingredients(bot, recipe) {
+    const need = new Map();
+    const add = (id, n = 1) => { if (id != null && id >= 0) need.set(id, (need.get(id) ?? 0) + n); };
+    if (recipe.inShape) for (const row of recipe.inShape) for (const cell of row) add(cell?.id, cell?.count ?? 1);
+    if (recipe.ingredients) for (const ing of recipe.ingredients) add(ing?.id, Math.abs(ing?.count ?? 1));
+    const have = this.#counts(bot);
+    return [...need.entries()].map(([id, n]) => {
+      const name = bot.registry.items[id]?.name ?? `item ${id}`;
+      return { name, need: n, have: have.get(name) ?? 0 };
+    });
+  }
+
+  /** Put a block from my inventory at x y z. */
+  place(itemName, x, y, z) {
+    const bot = this.need();
+    const def = this.itemByName(itemName);
+    const target = new Vec3(Math.floor(x), Math.floor(y), Math.floor(z));
+    return this.startJob(`place ${def.name} at ${xyz(target)}`, async (job) => {
+      const item = this.carried(def.name)[0];
+      if (!item) throw new Error(`I have no ${def.name}.`);
+      const there = bot.blockAt(target);
+      if (there && !REPLACEABLE.test(there.name)) throw new Error(`There is already ${there.name} at ${xyz(target)}.`);
+      let ref = null;
+      let face = null;
+      for (const [dx, dy, dz] of [[0, -1, 0], [0, 0, -1], [0, 0, 1], [-1, 0, 0], [1, 0, 0], [0, 1, 0]]) {
+        const b = bot.blockAt(target.offset(dx, dy, dz));
+        if (b && b.boundingBox === 'block' && !REPLACEABLE.test(b.name)) { ref = b; face = new Vec3(-dx, -dy, -dz); break; }
+      }
+      if (!ref) throw new Error(`Nothing solid touches ${xyz(target)} to place against.`);
+      const goal = goals.GoalPlaceBlock
+        ? new goals.GoalPlaceBlock(target, bot.world, { range: 4 })
+        : new goals.GoalNear(target.x, target.y, target.z, 3);
+      await this.#walk(job, goal);
+      this.busyHands = true;
+      try {
+        await bot.equip(item, 'hand');
+        await bot.placeBlock(ref, face);
+      } finally {
+        this.busyHands = false;
+      }
+      return null;
+    });
+  }
+
+  async equip(itemName, where = 'hand') {
+    const bot = this.need();
+    const item = this.carried(itemName)[0];
+    if (!item) throw new Error(`I have no ${itemName}.`);
+    await bot.equip(item, where);
+    return item.name;
+  }
+
+  /** Walk to a player and toss them items. */
+  give(player, itemName, count = 1) {
+    const bot = this.need();
+    const { name, entity } = this.playerEntity(player);
+    const def = this.itemByName(itemName);
+    const have = this.carried(def.name).reduce((n, it) => n + it.count, 0);
+    if (!have) throw new Error(`I have no ${def.name}.`);
+    const n = Math.min(count, have);
+    return this.startJob(`give ${n} ${def.name} to ${name}`, async (job) => {
+      bot.pathfinder.setGoal(new goals.GoalFollow(entity, 2), true);
+      const started = Date.now();
+      while (bot.entity.position.distanceTo(entity.position) > 3.5) {
+        await sleep(250);
+        this.#check(job);
+        if (Date.now() - started > 60_000) throw new Error(`I could not get close to ${name}.`);
+      }
+      bot.pathfinder.setGoal(null);
+      await bot.lookAt(entity.position.offset(0, 1.2, 0), true);
+      await bot.toss(def.id, null, n);
+      return n < count ? `I only had ${n}` : null;
+    });
+  }
+
+  /** Open the nearest container (or the one at x y z), list it, and move items. */
+  chest({ x, y, z, put = [], take = [] } = {}) {
+    const bot = this.need();
+    let block;
+    if (Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z)) {
+      block = bot.blockAt(new Vec3(Math.floor(x), Math.floor(y), Math.floor(z)));
+      if (!block) throw new Error('That spot is not loaded.');
+    } else {
+      const ids = Object.values(bot.registry.blocksByName).filter((b) => /^(trapped_)?chest$|^barrel$|shulker_box$/.test(b.name)).map((b) => b.id);
+      block = bot.findBlock({ matching: ids, maxDistance: 32 });
+      if (!block) throw new Error('I see no chest or barrel within 32 m.');
+    }
+    const p = block.position;
+    return this.startJob(`open the ${block.name} at ${xyz(p)}`, async (job) => {
+      await this.#walk(job, new goals.GoalGetToBlock(p.x, p.y, p.z));
+      this.busyHands = true;
+      const notes = [];
+      let box;
+      try {
+        box = await bot.openContainer(bot.blockAt(p));
+        for (const { item, count } of put) {
+          const def = this.itemByName(item);
+          const have = box.items().filter((it) => it.type === def.id).reduce((n, it) => n + it.count, 0);
+          const n = Math.min(count ?? have, have);
+          if (!n) { notes.push(`no ${def.name} to put in`); continue; }
+          await box.deposit(def.id, null, n);
+          notes.push(`put in ${def.name} x${n}`);
+        }
+        for (const { item, count } of take) {
+          const def = this.itemByName(item);
+          const there = box.containerItems().filter((it) => it.type === def.id).reduce((n, it) => n + it.count, 0);
+          const n = Math.min(count ?? there, there);
+          if (!n) { notes.push(`no ${def.name} inside`); continue; }
+          await box.withdraw(def.id, null, n);
+          notes.push(`took ${def.name} x${n}`);
+        }
+        const inside = new Map();
+        for (const it of box.containerItems()) inside.set(it.name, (inside.get(it.name) ?? 0) + it.count);
+        const list = [...inside.entries()].map(([n, c]) => (c > 1 ? `${n} x${c}` : n)).join(', ');
+        notes.push(`It now holds: ${list || 'nothing'}`);
+      } finally {
+        try { box?.close(); } catch { /* closed */ }
+        this.busyHands = false;
+      }
+      return notes.join('. ');
+    });
+  }
+
+  sleepInBed() {
+    const bot = this.need();
+    const ids = Object.values(bot.registry.blocksByName).filter((b) => /_bed$/.test(b.name)).map((b) => b.id);
+    const bed = bot.findBlock({ matching: ids, maxDistance: 32 });
+    if (!bed) throw new Error('I see no bed within 32 m.');
+    const p = bed.position;
+    return this.startJob(`sleep in the bed at ${xyz(p)}`, async (job) => {
+      await this.#walk(job, new goals.GoalGetToBlock(p.x, p.y, p.z));
+      await bot.sleep(bot.blockAt(p));
+      return 'I am in bed';
+    });
+  }
+
+  /** Right-click a block: a door, a lever, a button. */
+  useBlock(x, y, z) {
+    const bot = this.need();
+    const p = new Vec3(Math.floor(x), Math.floor(y), Math.floor(z));
+    const block = bot.blockAt(p);
+    if (!block) throw new Error('That spot is not loaded.');
+    return this.startJob(`use the ${block.name} at ${xyz(p)}`, async (job) => {
+      await this.#walk(job, new goals.GoalGetToBlock(p.x, p.y, p.z));
+      await bot.activateBlock(bot.blockAt(p));
+      return null;
+    });
+  }
+
+  /** Go after a creature (by kind) or a player (by name) until it is dead or gone. */
+  attack(targetName) {
+    const bot = this.need();
+    const wanted = String(targetName).toLowerCase().replace(/\s+/g, '_');
+    const pick = () => {
+      const me = bot.entity.position;
+      return Object.values(bot.entities)
+        .filter((e) => e !== bot.entity && e.position && e.isValid !== false)
+        .filter((e) => (e.type === 'player' ? e.username?.toLowerCase() === wanted : (e.name === wanted || (wanted === 'hostile' && isHostile(e)))))
+        .sort((a, b) => a.position.distanceTo(me) - b.position.distanceTo(me))[0] ?? null;
+    };
+    const first = pick();
+    if (!first) throw new Error(`I see no ${targetName} to attack.`);
+    const label = first.type === 'player' ? first.username : first.name;
+    return this.startJob(`attack the ${label}`, async (job) => {
+      const target = first;
+      bot.pathfinder.setGoal(new goals.GoalFollow(target, 2), true);
+      const weapon = bot.inventory.items().filter((it) => /_sword$|_axe$/.test(it.name)).sort((a, b) => weaponRank(b.name) - weaponRank(a.name))[0];
+      if (weapon) await bot.equip(weapon, 'hand').catch(() => {});
+      const started = Date.now();
+      while (target.isValid !== false && bot.entities[target.id]) {
+        await sleep(650);
+        this.#check(job);
+        if (Date.now() - started > 90_000) throw new Error(`The ${label} is still alive after ninety seconds.`);
+        if (bot.entity.position.distanceTo(target.position) <= 3.4) {
+          await bot.lookAt(target.position.offset(0, (target.height ?? 1.6) * 0.8, 0), true).catch(() => {});
+          try { bot.attack(target); } catch { /* out of reach this tick */ }
+        }
+      }
+      return `The ${label} is gone`;
+    }, { kind: 'fight' });
+  }
+}
+
+/** True when the trunk this log belongs to still has leaves over its top: a tree, not a building. */
+function isTreeLog(bot, p) {
+  let top = p;
+  for (let i = 0; i < 14; i++) {
+    const up = bot.blockAt(top.offset(0, 1, 0), false);
+    if (up && /_log$/.test(up.name)) top = top.offset(0, 1, 0);
+    else break;
+  }
+  for (let dy = 0; dy <= 2; dy++) {
+    for (let dx = -2; dx <= 2; dx++) {
+      for (let dz = -2; dz <= 2; dz++) {
+        const b = bot.blockAt(top.offset(dx, dy, dz), false);
+        if (b && /_leaves$/.test(b.name)) return true;
+      }
+    }
+  }
+  return false;
+}
+
+function reachCost(me, p) {
+  return Math.hypot(p.x - me.x, p.z - me.z) + 3 * Math.abs(p.y - me.y);
+}
+
+function varint(n) {
+  const out = [];
+  do { let b = n & 0x7f; n >>>= 7; if (n) b |= 0x80; out.push(b); } while (n);
+  return Buffer.from(out);
+}
+
+function stringCompound(obj) {
+  const parts = [Buffer.from([0x0a])];
+  for (const [k, v] of Object.entries(obj)) {
+    const kb = Buffer.from(k, 'utf8');
+    const vb = Buffer.from(String(v), 'utf8');
+    const head = Buffer.alloc(3);
+    head[0] = 0x08;
+    head.writeUInt16BE(kb.length, 1);
+    const len = Buffer.alloc(2);
+    len.writeUInt16BE(vb.length, 0);
+    parts.push(head, kb, len, vb);
+  }
+  parts.push(Buffer.from([0x00]));
+  return Buffer.concat(parts);
+}
+
+/** The serverbound custom_click_action packet id for this version and state, from the protocol data. */
+export function clickActionId(bot, state) {
+  try {
+    const packet = bot.registry.protocol[state].toServer.types.packet;
+    const mappings = packet[1][0].type[1].mappings;
+    for (const [id, name] of Object.entries(mappings)) if (name === 'custom_click_action') return Number(id);
+  } catch { /* fall through to what was measured */ }
+  if (bot.version === '1.21.11') return state === 'configuration' ? 0x08 : 0x41;
+  return null;
+}
+
+function weaponRank(name) {
+  const tier = ['wooden', 'golden', 'stone', 'copper', 'iron', 'diamond', 'netherite'].findIndex((t) => name.startsWith(t));
+  return tier * 2 + (name.endsWith('_sword') ? 1 : 0);
+}

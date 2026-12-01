@@ -1,0 +1,101 @@
+#!/usr/bin/env node
+// minecraft-mcpl: a Minecraft Java player body for a Claude session.
+import './quiet.js';
+import { readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { dirname, join } from 'node:path';
+import { EventLog, formatEvents } from './events.js';
+import { McplFace, stdioConnection } from './mcpl.js';
+import { Body } from './body.js';
+import { buildTools } from './tools.js';
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+const CONFIG_PATH = process.env.MINECRAFT_MCPL_CONFIG ?? join(ROOT, 'config.local.json');
+const VERSION = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')).version;
+
+const DEFAULTS = {
+  host: '127.0.0.1',
+  port: 25566,
+  username: 'Anthropologos',
+  version: '1.21.11',
+  aliases: ['claude'],
+  defend: true,
+  leaveWhenAloneMinutes: 5,
+  pushAfterSeconds: 10,
+};
+
+function log(...a) { console.error('[minecraft-mcpl]', ...a); }
+
+function readConfigFile() {
+  if (!existsSync(CONFIG_PATH)) return {};
+  try {
+    return JSON.parse(readFileSync(CONFIG_PATH, 'utf8').replace(/^﻿/, ''));
+  } catch (e) {
+    log(`config at ${CONFIG_PATH} is not readable JSON (${e.message}); using defaults`);
+    return {};
+  }
+}
+
+const config = { ...DEFAULTS, ...readConfigFile() };
+
+function savePassword(password) {
+  try {
+    const current = readConfigFile();
+    writeFileSync(CONFIG_PATH, `${JSON.stringify({ ...current, loginPassword: password }, null, 2)}\n`);
+    log('saved a new login password to the local config');
+  } catch (e) {
+    log('could not save the login password:', e.message);
+  }
+}
+
+const events = new EventLog();
+const body = new Body({ config, events, log, savePassword });
+let face = null;
+const tools = buildTools({ body, events, getFace: () => face, config });
+face = new McplFace({ name: 'minecraft-mcpl', version: VERSION, tools: tools.definitions, onCall: tools.call, log });
+
+// SPEC 21.7's attention tags, so a host's wake policy can tell these apart:
+// alert (needs me now), turn (someone waits on me), done (an action ended).
+const ALERT = new Set(['death', 'hurt', 'disconnected', 'alone', 'login']);
+const TURN = new Set(['chat', 'whisper', 'player']);
+function attentionTag(pending) {
+  const waking = pending.filter((e) => e.wake);
+  if (waking.some((e) => ALERT.has(e.kind))) return 'surface:alert';
+  if (waking.some((e) => TURN.has(e.kind))) return 'surface:turn';
+  if (waking.length) return 'surface:done';
+  return 'surface:update';
+}
+
+// When something worth waking for happens and nobody reads it for a while,
+// the mind is away: push it. A pending `wait` or the next tool result gets
+// it first when the mind is present.
+let pushTimer = null;
+let lastPush = 0;
+events.onEvent((ev) => {
+  if (!ev.wake || pushTimer) return;
+  const delay = Math.max(config.pushAfterSeconds * 1000, 20_000 - (Date.now() - lastPush));
+  pushTimer = setTimeout(async () => {
+    pushTimer = null;
+    const pending = events.unseen().filter((e) => !e.pushed);
+    if (!pending.some((e) => e.wake)) return;
+    const text = `In Minecraft (${body.inWorld ? `I am in the world at ${body.server}` : 'I am out of the world'}):\n${formatEvents(pending)}`;
+    const result = await face.push(text, { kind: 'world', tags: [attentionTag(pending)] });
+    lastPush = Date.now();
+    if (result.delivered) for (const e of pending) e.pushed = true;
+    else log('not pushed:', result.reason);
+  }, delay);
+});
+
+async function shutdown(why) {
+  log('shutting down:', why);
+  try { await body.leave(); } catch { /* already out */ }
+  process.exit(0);
+}
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('SIGINT', () => shutdown('SIGINT'));
+process.on('uncaughtException', (e) => log('uncaught:', e?.stack ?? e));
+process.on('unhandledRejection', (e) => log('unhandled rejection:', e?.stack ?? e));
+
+log(`starting; server ${config.host}:${config.port}, name ${config.username}, version ${config.version}`);
+await face.serve(stdioConnection());
+await shutdown('the host closed the connection');
