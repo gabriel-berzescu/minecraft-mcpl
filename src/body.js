@@ -101,6 +101,11 @@ export class Body {
     this.dead = false;
     this.reflexTimer = null;
     this.lastKick = null;
+    // For the habits: when the mind last had me do something, and how the habits themselves have fared.
+    this.lastDid = Date.now();
+    this.lastHabit = 0;
+    this.bedTries = 0;
+    this.rainTries = 0;
   }
 
   get inWorld() { return this.state === 'in-world' && !!this.bot?.entity; }
@@ -451,10 +456,71 @@ export class Body {
       this.#defend(bot, now);
       this.#eatIfHungry(bot);
       this.#gaze(bot, now);
+      this.#habits(bot, now);
       this.#aloneCheck(now);
     } catch (e) {
       this.log('reflex error:', e?.message ?? e);
     }
+  }
+
+  // ------------------------------------------------------------------ habits
+  //
+  // What a player does without thinking when nothing else is going on: go to
+  // bed when night falls, and at once when someone else lies down (a night
+  // only passes when everyone sleeps, and I will not be the one holding it
+  // up while my mind is elsewhere); come in out of the rain. Habits need a
+  // home (config `home`: bed, shelter, radius), never interrupt a job, and
+  // never call the mind: it finds a line about them when it next looks.
+
+  #habits(bot, now) {
+    const home = this.config.home;
+    if (!Array.isArray(home?.bed) || this.config.habits === false) return;
+    if (this.job || this.busyHands || this.eating || bot.isSleeping || bot.vehicle) return;
+    if (now - this.lastHabit < 20_000) return;
+    const [bx, by, bz] = home.bed;
+    const me = bot.entity.position;
+    if (Math.hypot(me.x - bx, me.z - bz) > (home.radius ?? 64)) return; // away on a journey: no habits
+    const idle = now - Math.max(this.lastDid, this.spawnedAt);
+
+    const t = bot.time?.timeOfDay ?? 0;
+    if (t >= 12542 && t < 23460) {
+      // Pose 2 in a player's metadata is "sleeping".
+      const othersAsleep = Object.values(bot.players).some((p) => p.entity && p.entity !== bot.entity && p.entity.metadata?.[6] === 2);
+      if (this.bedTries < 3 && idle >= (othersAsleep ? 8_000 : 60_000)) {
+        this.lastHabit = now;
+        this.bedTries++;
+        const why = othersAsleep ? 'Someone went to bed and I had nothing going on' : 'Night fell and I had nothing going on';
+        try {
+          this.sleepInBed(bx, by, bz, { habit: `${why}, so I went to bed` });
+        } catch (e) {
+          this.log('bed habit:', e?.message ?? e);
+        }
+        return;
+      }
+    } else {
+      this.bedTries = 0;
+    }
+
+    if (!bot.isRaining) { this.rainTries = 0; return; }
+    if (!Array.isArray(home.shelter) || this.rainTries >= 3 || idle < 30_000 || !this.#underSky(bot)) return;
+    this.lastHabit = now;
+    this.rainTries++;
+    const [sx, sy, sz] = home.shelter;
+    this.startJob('come in out of the rain', async (job) => {
+      await this.#walkTo(job, new goals.GoalBlock(sx, sy, sz), new Vec3(sx, sy, sz));
+      return 'It rains and I had nothing going on, so I came indoors';
+    }, { kind: 'walk', quiet: true });
+  }
+
+  /** Is there nothing over my head, all the way up? */
+  #underSky(bot) {
+    const p = bot.entity.position.floored();
+    const top = (bot.game?.minY ?? -64) + (bot.game?.height ?? 384);
+    for (let y = p.y + 2; y < top; y++) {
+      const id = bot.world.getBlockStateId(new Vec3(p.x, y, p.z));
+      if (id) return false;
+    }
+    return true;
   }
 
   // Under water with the air running out: swim up, whatever else is going on.
@@ -666,18 +732,25 @@ export class Body {
     this.cancelJob();
     const job = { id: ++this.jobSeq, label, kind: opts.kind ?? 'hands', startedAt: Date.now(), cancelled: false, done: false, promise: null };
     this.job = job;
+    // A habit's job is `quiet`: its end is told like any other, but it is no reason to call a
+    // mind that is away, and it does not count as the mind having me do something.
+    const ring = !opts.quiet;
+    if (ring) this.lastDid = Date.now();
     bot.pathfinder.setMovements(this.#movements(opts));
     job.promise = (async () => {
       try {
+        // Whatever comes next, it is not done lying down.
+        if (bot.isSleeping && !opts.toBed) { try { await bot.wake(); } catch { /* already up */ } }
         const result = await fn(job);
         job.done = true;
         if (this.job === job) this.job = null;
-        if (!job.cancelled) this.events.add('job', `Done: ${label}.${result ? ` ${String(result).replace(/\.$/, '')}.` : ''}`, { wake: true });
+        if (!job.cancelled) this.events.add('job', `Done: ${label}.${result ? ` ${String(result).replace(/\.$/, '')}.` : ''}`, { wake: true, ring });
       } catch (e) {
         job.done = true;
         if (this.job === job) this.job = null;
-        if (!job.cancelled) this.events.add('job', `Could not finish: ${label}. ${explain(e)}`, { wake: true });
+        if (!job.cancelled) this.events.add('job', `Could not finish: ${label}. ${explain(e)}`, { wake: true, ring });
       } finally {
+        if (ring) this.lastDid = Date.now();
         if (this.bot === bot && this.inWorld && !this.job) {
           try { bot.pathfinder.setGoal(null); } catch { /* no goal */ }
         }
@@ -1364,7 +1437,8 @@ export class Body {
     });
   }
 
-  sleepInBed(x, y, z) {
+  /** @param o { habit } a sentence saying why, when the body goes to bed by itself */
+  sleepInBed(x, y, z, { habit } = {}) {
     const bot = this.need();
     let bed;
     if (Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z)) {
@@ -1379,8 +1453,8 @@ export class Body {
     return this.startJob(`sleep in the bed at ${xyz(p)}`, async (job) => {
       await this.#walkTo(job, new goals.GoalGetToBlock(p.x, p.y, p.z), p);
       await bot.sleep(bot.blockAt(p));
-      return 'I am in bed';
-    });
+      return habit ?? 'I am in bed';
+    }, { toBed: true, quiet: Boolean(habit) });
   }
 
   /** Right-click a block: a door, a lever, a button. */

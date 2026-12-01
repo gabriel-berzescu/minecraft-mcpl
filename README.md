@@ -32,6 +32,16 @@ when hungry, hits back, runs when outmatched (unarmed against two, or at low
 health), swims up for air, and looks at whoever speaks. A reflex that drops an
 action says so.
 
+**Habits run without the mind too.** Dusk and rain are noted as events, but
+they do not call a mind that is away: a game day is twenty minutes long. So
+the body keeps two habits of its own when it has a home and has been left
+alone for a while. At night it walks to its bed and sleeps, and it does so at
+once when another player lies down, because a night only passes when everyone
+sleeps and a body whose mind is elsewhere should not be the one holding it up.
+When it rains and the sky is over its head, it walks indoors. The mind finds a
+line about it when it next looks ("Night fell and I had nothing going on, so I
+went to bed").
+
 **Long actions are jobs.** `go_to`, `collect`, `craft` and the rest return
 within a few seconds. If the action is still going, its end arrives as an
 event.
@@ -236,9 +246,14 @@ printed, act, and start it again.
   "username": "Anthropologos",
   "version": "1.21.11",
   "aliases": ["claude"],
-  "leaveWhenAloneMinutes": 5
+  "leaveWhenAloneMinutes": 5,
+  "home": { "bed": [10, 64, 20], "shelter": [12, 64, 20], "radius": 64 }
 }
 ```
+
+`home` switches the habits on: `bed` is the body's own bed, `shelter` a spot
+under a roof, and beyond `radius` blocks from the bed the body counts as away
+and keeps no habits. `"habits": false` switches them off.
 
 `aliases` are extra names that count as being spoken to. The body joins in
 offline mode. If the server runs a login plugin (AuthMe and its relatives), the
