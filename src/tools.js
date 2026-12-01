@@ -5,9 +5,9 @@ import { inspect } from 'node:util';
 import { describe, inventoryText, vitals, xyz, sketch } from './look.js';
 import { formatEvents } from './events.js';
 import { goals, Vec3 } from './body.js';
-import { makeBuildTool } from './build.js';
+import { makeBuildTool, buildBlueprint } from './build.js';
 import { takePicture, pictureDesign } from './sight.js';
-import { designNames } from './designs.js';
+import { designNames, loadDesign } from './designs.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
@@ -100,6 +100,7 @@ export function buildTools({ body, events, getFace, config }) {
       inputSchema: obj({
         name: str('The design, for example cottage.'),
         options: { type: 'object', description: 'Options the design takes (its file says which), for example {"width": 11}.' },
+        turn: num('Quarter turns clockwise seen from above, for a front that should face another way.'),
         views: str('Where the camera stands around it, up to four, comma separated: N, NE, E, SE, S, SW, W, NW, top. With at, "eyes" is from where I stand. Default SE (or eyes with at).'),
         at: str('"x y z": lay it into the world with its lowest north-west corner there, to see it in place.'),
         time: str('Light: dawn, morning, noon, afternoon, sunset, night. Default mid-morning, or the hour it is when shown in place.'),
@@ -109,8 +110,33 @@ export function buildTools({ body, events, getFace, config }) {
       }),
       async run(a) {
         if (!a.name) return `My designs: ${designNames().join(', ') || 'none yet'}.`;
-        const shown = await pictureDesign(body.inWorld ? body.bot : null, { design: a.name, options: a.options, views: a.views, at: a.at, time: a.time, elevation: a.elevation, zoom: a.zoom, width: a.width, version: config.version });
+        const shown = await pictureDesign(body.inWorld ? body.bot : null, { design: a.name, options: a.options, turn: a.turn, views: a.views, at: a.at, time: a.time, elevation: a.elevation, zoom: a.zoom, width: a.width, version: config.version });
         return { text: shown.text, images: shown.pngs };
+      },
+    },
+    {
+      name: 'build_design',
+      description: 'Build one of my designs in the world, from its blueprint, every block with its orientation: stairs, slabs, logs, doors, shutters, torches. The rules are those of build: I need exactly the materials (design tells them; with any lacking, nothing is placed), nothing in the way is broken except natural terrain with replace, I climb my own scaffolding and take it down, and at the end every cell is read back against the plan. Look at it first with design and the same name, options, turn and at. A big build goes on in the background; calling again after an interruption carries on where it stopped.',
+      inputSchema: obj({
+        name: str('The design, for example cottage.'),
+        at: str('"x y z": where its lowest north-west corner goes. Its y = 0 layer is the floor or footing, so this is usually ground level.'),
+        options: { type: 'object', description: 'Options the design takes, the same as shown with design.' },
+        turn: num('Quarter turns clockwise seen from above: 1 turns a south front to face west, 2 north, 3 east.'),
+        replace: bool('Dig natural ground (and wild plants) out of the way where the plan wants a block or an opening. Default false.'),
+        dry_run: bool('Only say what it would take: materials lacking, cells occupied. Nothing is placed.'),
+      }, ['name', 'at']),
+      async run(a) {
+        body.need();
+        const place = String(a.at ?? '').trim().split(/[\s,]+/).map(Number);
+        if (!(place.length === 3 && place.every(Number.isFinite))) throw new Error('at is "x y z".');
+        const { name, plan } = await loadDesign(a.name, a.options, { turn: a.turn });
+        if (a.dry_run) return (await buildBlueprint(body, null, plan, place, { replace: !!a.replace, dry_run: true })).text;
+        const job = body.startJob(`build the ${name} at ${place.join(' ')}`, async (j) => {
+          const r = await buildBlueprint(body, j, plan, place, { replace: !!a.replace });
+          if (!r.ok) throw new Error(r.text);
+          return r.text;
+        }, { kind: 'hands' });
+        return settle(job, 8000);
       },
     },
     {

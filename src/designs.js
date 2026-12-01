@@ -24,9 +24,10 @@ export function designNames() {
 
 /**
  * Draw a design. The file is read afresh when it has changed, so an edit shows at the next look.
+ * @param turn  quarter turns clockwise seen from above, for a front that should face another way
  * @returns { name, about, plan } with the plan settled and its lowest corner at 0 0 0
  */
-export async function loadDesign(name, options = {}) {
+export async function loadDesign(name, options = {}, { turn = 0 } = {}) {
   const clean = String(name ?? '').trim().toLowerCase().replace(/\.js$/, '');
   if (!/^[a-z0-9][a-z0-9_-]*$/.test(clean)) throw new Error('A design is named by a plain word, like cottage.');
   const file = join(DESIGNS, `${clean}.js`);
@@ -35,7 +36,8 @@ export async function loadDesign(name, options = {}) {
   if (typeof module.default !== 'function') throw new Error(`designs/${clean}.js must export a default function that returns a blueprint.`);
   const drawn = await module.default(options ?? {});
   if (!(drawn instanceof Blueprint) || !drawn.size) throw new Error(`designs/${clean}.js did not return a blueprint with anything in it.`);
-  return { name: clean, about: module.about ?? '', plan: settle(drawn.anchored()) };
+  const quarters = Math.round(Number(turn) || 0);
+  return { name: clean, about: module.about ?? '', plan: settle((quarters ? drawn.turned(quarters) : drawn).anchored()) };
 }
 
 // --- the camera -------------------------------------------------------------------------------------

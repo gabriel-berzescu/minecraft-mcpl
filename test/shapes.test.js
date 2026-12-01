@@ -178,3 +178,52 @@ test('settle joins fences, panes and walls to their neighbours and completes doo
   assert.equal(s.get(5, 1, 0), 'oak_door[facing=east,half=upper]');
   assert.equal(s.get(5, 0, 3), 'orange_bed[facing=south,part=head]');
 });
+
+// Each of these was first got wrong and then checked against the server, block by block.
+test('settle agrees with the game where the two once differed', () => {
+  const arms = (spec) => Object.fromEntries(spec.slice(spec.indexOf('[') + 1, -1).split(',').map((p) => p.split('=')));
+
+  // Nothing joins a pumpkin or a melon; a fence does join a double slab, and not a single one.
+  const fences = settle(new Blueprint()
+    .set(0, 0, 0, 'pumpkin').set(1, 0, 0, 'oak_fence').set(2, 0, 0, 'melon')
+    .set(0, 0, 2, 'oak_slab[type=double]').set(1, 0, 2, 'oak_fence').set(2, 0, 2, 'oak_slab[type=bottom]'));
+  assert.deepEqual(arms(fences.get(1, 0, 0)), { east: 'false', north: 'false', south: 'false', west: 'false' });
+  assert.deepEqual(arms(fences.get(1, 0, 2)), { east: 'false', north: 'false', south: 'false', west: 'true' });
+
+  // A crossing of four wall arms has no post; neither has a straight run.
+  const cross = new Blueprint().set(1, 0, 1, 'cobblestone_wall');
+  for (const [x, z] of [[0, 1], [2, 1], [1, 0], [1, 2]]) cross.set(x, 0, z, 'cobblestone_wall');
+  assert.equal(arms(settle(cross).get(1, 0, 1)).up, 'false');
+  assert.equal(arms(settle(cross).get(0, 0, 1)).up, 'true', 'an end has one');
+
+  const run = (above) => {
+    const plan = new Blueprint();
+    for (let x = 0; x < 5; x++) plan.set(x, 0, 0, 'cobblestone_wall');
+    above(plan);
+    return settle(plan);
+  };
+  // Under one lone wall block: the arms below stay low, and the post rises to meet the post above.
+  const lone = run((p) => p.set(2, 1, 0, 'cobblestone_wall'));
+  assert.deepEqual(arms(lone.get(2, 0, 0)), { east: 'low', north: 'none', south: 'none', up: 'true', west: 'low' });
+  // Under a second course of wall: the arms are tall and the run stays without posts.
+  const two = run((p) => { for (let x = 0; x < 5; x++) p.set(x, 1, 0, 'cobblestone_wall'); });
+  assert.deepEqual(arms(two.get(2, 0, 0)), { east: 'tall', north: 'none', south: 'none', up: 'false', west: 'tall' });
+  // Under a bottom slab or a carpet the arms are tall too; the ends of the run keep their posts.
+  for (const cover of ['oak_slab[type=bottom]', 'red_carpet', 'stone']) {
+    const lid = run((p) => { for (let x = 0; x < 5; x++) p.set(x, 1, 0, cover); });
+    assert.deepEqual(arms(lid.get(2, 0, 0)), { east: 'tall', north: 'none', south: 'none', up: 'false', west: 'tall' }, cover);
+    assert.equal(arms(lid.get(0, 0, 0)).up, 'true', `${cover}: the end`);
+  }
+  // A top slab does not touch the wall under it: low arms, no post.
+  const high = run((p) => p.set(2, 1, 0, 'oak_slab[type=top]'));
+  assert.deepEqual(arms(high.get(2, 0, 0)), { east: 'low', north: 'none', south: 'none', up: 'false', west: 'low' });
+  // A torch, a fence or a lantern standing on a straight run gets a post under it.
+  for (const thing of ['torch', 'oak_fence', 'lantern[hanging=false]']) {
+    assert.equal(arms(run((p) => p.set(2, 1, 0, thing)).get(2, 0, 0)).up, 'true', thing);
+  }
+
+  // Air written over a door's lower half, or at a bed's head, gives way to the other half.
+  const halves = settle(new Blueprint().set(0, 0, 0, 'oak_door[facing=north]').set(0, 1, 0, AIR).set(2, 0, 0, 'red_bed[facing=east]').set(3, 0, 0, AIR));
+  assert.equal(halves.get(0, 1, 0), 'oak_door[facing=north,half=upper]');
+  assert.equal(halves.get(3, 0, 0), 'red_bed[facing=east,part=head]');
+});

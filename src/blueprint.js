@@ -260,14 +260,9 @@ export class Blueprint {
    */
   materials() {
     const out = {};
-    const add = (item, n = 1) => { out[item] = (out[item] ?? 0) + n; };
     for (const spec of this.cells.values()) {
-      if (spec === AIR) continue;
-      const { name, props } = parseBlock(spec);
-      if (props.half === 'upper' && /_door$|^tall_|^large_fern$|^sunflower$|^lilac$|^rose_bush$|^peony$/.test(name)) continue;
-      if (props.part === 'head' && name.endsWith('_bed')) continue;
-      if (props.type === 'double' && name.endsWith('_slab')) { add(name, 2); continue; }
-      add(ITEM_FOR[name] ?? name.replace(/^(.*)wall_(torch|sign|hanging_sign|banner|head|skull|fan)$/, '$1$2'));
+      const cost = itemOf(spec);
+      if (cost) out[cost.item] = (out[cost.item] ?? 0) + cost.count;
     }
     return out;
   }
@@ -329,6 +324,19 @@ export class Blueprint {
       },
     };
   }
+}
+
+/**
+ * What one written block costs to place: { item, count }, or null for a cell that costs nothing
+ * (AIR, and the half of a door, a tall plant or a bed that comes with the other half).
+ */
+export function itemOf(spec) {
+  if (spec === AIR) return null;
+  const { name, props } = parseBlock(spec);
+  if (props.half === 'upper' && /_door$|^tall_|^large_fern$|^sunflower$|^lilac$|^rose_bush$|^peony$/.test(name)) return null;
+  if (props.part === 'head' && name.endsWith('_bed')) return null;
+  if (props.type === 'double' && name.endsWith('_slab')) return { item: name, count: 2 };
+  return { item: ITEM_FOR[name] ?? name.replace(/^(.*)wall_(torch|sign|hanging_sign|banner|head|skull|fan)$/, '$1$2'), count: 1 };
 }
 
 // Blocks whose item has another name. Everything else is either the same word or a wall_ form.

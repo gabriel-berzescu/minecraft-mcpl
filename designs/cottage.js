@@ -42,6 +42,8 @@ export default function cottage({ width = 7, depth = 9, wall = 5, palette = {} }
   const plan = new Blueprint('cottage');
 
   plan.add(floor(w, d, p.floor));
+  // The room is kept empty, so that on uneven ground whatever stands inside the walls is dug out.
+  plan.fill([1, 1, 1], [w - 2, top, d - 2], AIR);
 
   // Walls: a stone course, light infill, a timber plate on top; posts at the corners.
   for (let y = 1; y <= top; y++) {

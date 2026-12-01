@@ -43,7 +43,8 @@ async function openEyes(version) {
 
 function save(png, label = '') {
   mkdirSync(SHOTS, { recursive: true });
-  const file = join(SHOTS, `${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}${label ? `-${label}` : ''}.png`);
+  // To the millisecond: two pictures in one second must not share a name.
+  const file = join(SHOTS, `${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 23)}${label ? `-${label}` : ''}.png`);
   writeFileSync(file, png);
   return file;
 }
@@ -112,8 +113,8 @@ const TIMES = { dawn: 23300, morning: 1500, noon: 6000, afternoon: 9500, sunset:
  *             'eyes' is the view from where I stand, turned toward it.
  * @returns    { text, pngs }
  */
-export async function pictureDesign(bot, { design, options, views, at, time, elevation = 22, zoom = 1, width = 960, version } = {}) {
-  const { name, about, plan } = await loadDesign(design, options);
+export async function pictureDesign(bot, { design, options, turn, views, at, time, elevation = 22, zoom = 1, width = 960, version } = {}) {
+  const { name, about, plan } = await loadDesign(design, options, { turn });
   const place = at === undefined || at === null || at === '' ? null : String(at).trim().split(/[\s,]+/).map(Number);
   if (place && !(place.length === 3 && place.every(Number.isFinite))) throw new Error('at is "x y z": where the design\'s lowest north-west corner would stand.');
   if (place && !bot) throw new Error('To see a design in its place I have to be in the world.');

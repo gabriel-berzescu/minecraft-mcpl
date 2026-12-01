@@ -17,9 +17,9 @@ placed.
 | Layer | File | What it does |
 |---|---|---|
 | Mind | a Claude Code session | decides what to do |
-| Tools | `src/tools.js` | 32 tools: join, look, see, say, go_to, collect, craft, build, design, wait, ... |
-| Body | `src/body.js` | the player: connection, login plugin, reflexes, actions |
-| Builder | `src/build.js` | building from a plan of shapes, with its own scaffolding |
+| Tools | `src/tools.js` | 33 tools: join, look, see, say, go_to, collect, craft, build, design, build_design, wait, ... |
+| Body | `src/body.js` | the player: connection, login plugin, reflexes, habits, actions |
+| Builder | `src/build.js` | building from a plan of shapes or from a blueprint, with oriented blocks and its own scaffolding |
 | Senses | `src/look.js` | the surroundings as text, with a top-down sketch |
 | Eyes | `src/scene.js`, `src/sight.js`, `src/see/` | what the body knows as a scene; the camera; the renderer that draws it |
 | Designs | `src/blueprint.js`, `src/shapes.js`, `src/architecture.js`, `src/designs.js`, `designs/` | buildings as thoughts: blocks with their orientation, geometry, roofs, and a sketchbook |
@@ -88,7 +88,7 @@ once.
 |---|---|
 | Being there | `join`, `leave`, `status`, `wait` |
 | Senses | `look` (with `map` for a top-down sketch), `see` (a picture), `inventory` |
-| Imagining | `design` (a blueprint drawn as pictures, alone or laid into the world) |
+| Imagining | `design` (a blueprint drawn as pictures, alone or laid into the world), `build_design` (the same blueprint, built) |
 | Talking | `say`, `whisper`, `command` |
 | Moving | `go_to` (a player, a kind of block, or coordinates), `follow`, `stop`, `pass_door` |
 | Boats | `board`, `sail`, `disembark` |
@@ -197,6 +197,30 @@ world changes. The same from a shell, without the game:
 ```
 node scripts/design.js lighthouse --png out --views SE,NW --options '{"height":19}'
 ```
+
+`build_design` builds one, every block with its orientation. In the game a
+block's orientation comes from how it is placed, not from choosing a state,
+so the hands do what a player's hands do: stairs face where the body looks and
+stand on their heads when placed against a ceiling or the upper half of a side
+face; a log takes the axis of the face it is placed against; a wall torch or a
+ladder goes on the block behind it; a door's hinge follows the half of the
+floor that was clicked, with a temporary block beside it when the neighbours
+would hang it the other way; a shutter is placed and then clicked open. The
+order sees to it that supports stand first, and doors go in last so the
+doorway stays a way in and out. The rules are those of `build`: exact
+materials or nothing is placed, nothing in the way is broken except natural
+ground with `replace`, own scaffolding is taken down. At the end every cell is
+read back and compared with the settled plan, and a mismatch is reported cell
+by cell. A block that came out turned the wrong way is taken back and placed
+again, if this build placed it. A second call after an interruption carries
+on where the first stopped.
+
+```json
+{ "name": "cottage", "at": "110 64 261", "turn": 1, "replace": true, "dry_run": true }
+```
+
+Not placed by hand yet: water, lava, fire, farmland, paths, potted plants.
+Signs get no writing. Everything a design needs has to fit one inventory.
 
 The first pictures paid for themselves at once: a gap in the lighthouse's
 shoulder, where the tower narrows, and a railing that did not join on the
@@ -317,9 +341,10 @@ Use it only on a server that is yours.
   shown, and that has not been tried. The bell does the job without it.
 - `chest`, `eat`, `equip`, `attack` and `use_block` are written but have not
   been played with. Neither has dying.
-- Building a blueprint. The hands still build from plain shapes; placing
-  blocks with their orientation (stairs, slabs, logs, doors) from a blueprint
-  is being worked on.
+- Gathering for a design. `build_design` wants every item in the inventory
+  first; working out what to mine, smelt and craft for a bill of materials,
+  and doing it, is still the mind's job, tool by tool. There is no smelting
+  tool yet.
 - In pictures: no particles (smoke, rain streaks), signs have no writing,
   banners and heads are not drawn, and the rarer creatures are plain boxes of
   their size. Clouds are drawn but can never be where the game has them.

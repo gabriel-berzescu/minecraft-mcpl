@@ -6,7 +6,7 @@
 // those out itself, or the picture of it would show gaps where the real thing has none.
 
 import minecraftData from 'minecraft-data';
-import { Blueprint, AIR, OFFSET, SIDES, parseBlock, writeBlock } from './blueprint.js';
+import { Blueprint, AIR, OFFSET, SIDES, parseBlock, writeBlock, stateIdOf } from './blueprint.js';
 import { stairs, slab, leftOf, rightOf, opposite } from './shapes.js';
 
 // --- settle -----------------------------------------------------------------------------------------
@@ -16,21 +16,53 @@ function registryFor(version) {
   if (!registries.has(version)) {
     const registry = minecraftData(version);
     const shapes = registry.blockCollisionShapes;
-    // A block others can lean on from every side: its collision box is the whole cell.
-    const full = new Set();
-    for (const block of registry.blocksArray) {
-      const ref = shapes?.blocks?.[block.name];
-      const ids = Array.isArray(ref) ? ref : [ref];
-      const whole = ids.every((id) => {
-        const boxes = shapes?.shapes?.[id];
-        return boxes?.length === 1 && boxes[0].join() === '0,0,0,1,1,1';
-      });
-      if (whole && !/leaves$|^barrier$|shulker_box$|^(moving_)?piston|^ice$/.test(block.name)) full.add(block.name);
-    }
-    registries.set(version, { registry, full });
+    const boxes = new Map();
+    /** The collision boxes of a written block, for that exact state (a double slab is whole, a single one is not). */
+    const boxesOf = (spec) => {
+      if (!boxes.has(spec)) {
+        const { name } = parseBlock(spec);
+        const ref = shapes?.blocks?.[name];
+        let id = ref;
+        if (Array.isArray(ref)) {
+          let index = 0;
+          try { index = stateIdOf(spec, version) - registry.blocksByName[name].minStateId; } catch { /* a word the game lacks: its first state will do */ }
+          id = ref[index] ?? ref[0];
+        }
+        boxes.set(spec, shapes?.shapes?.[id] ?? []);
+      }
+      return boxes.get(spec);
+    };
+    const faces = new Map();
+    /** Where a written block touches the floor of its cell, as a 16x16 grid: what a wall under it feels. */
+    const bottomFace = (spec) => {
+      if (!faces.has(spec)) {
+        const grid = new Uint8Array(256);
+        for (const [x1, y1, z1, x2, , z2] of boxesOf(spec)) {
+          if (y1 > 1e-6) continue;
+          for (let x = Math.round(x1 * 16); x < Math.round(x2 * 16); x++) for (let z = Math.round(z1 * 16); z < Math.round(z2 * 16); z++) grid[z * 16 + x] = 1;
+        }
+        faces.set(spec, grid);
+      }
+      return faces.get(spec);
+    };
+    registries.set(version, { registry, boxesOf, bottomFace });
   }
   return registries.get(version);
 }
+
+// Whole blocks that nothing joins to all the same: the game's own list.
+const ALOOF = /leaves$|^barrier$|^(carved_)?pumpkin$|^jack_o_lantern$|^melon$|shulker_box$/;
+// Standing on a wall, these get a post under them even in the middle of a straight run.
+const WANTS_POST = /^(soul_|redstone_|copper_)?torch$|^tripwire$|^cactus_flower$|_sign$|_banner$|_pressure_plate$/;
+// The parts of a wall's top that the block above must cover, in sixteenths [x1, z1, x2, z2]:
+// the post in the middle, and the strip toward each side.
+const POST = [7, 7, 9, 9];
+const STRIP = { north: [7, 0, 9, 9], south: [7, 7, 9, 16], west: [0, 7, 9, 9], east: [7, 7, 16, 9] };
+const NOTHING = new Uint8Array(256);
+const covered = (face, [x1, z1, x2, z2]) => {
+  for (let x = x1; x < x2; x++) for (let z = z1; z < z2; z++) if (!face[z * 16 + x]) return false;
+  return true;
+};
 
 const kindOf = (name) => {
   if (name.endsWith('_stairs')) return 'stairs';
@@ -68,56 +100,83 @@ function stairShape(at, props, read) {
  * door's or a bed's other half is kept.
  */
 export function settle(plan, { version = '1.21.11' } = {}) {
-  const { full } = registryFor(version);
+  const { boxesOf, bottomFace } = registryFor(version);
   const parsed = new Map();
-  const read = (x, y, z) => {
-    const spec = plan.get(x, y, z);
-    if (spec === undefined || spec === AIR) return null;
+  const parse = (spec) => {
     if (!parsed.has(spec)) parsed.set(spec, parseBlock(spec));
     return parsed.get(spec);
   };
+  const read = (x, y, z) => {
+    const spec = plan.get(x, y, z);
+    return spec === undefined || spec === AIR ? null : parse(spec);
+  };
+  // A block others can lean on: its collision box is the whole cell, and the game does not shun it.
+  const whole = (x, y, z) => {
+    const spec = plan.get(x, y, z);
+    if (spec === undefined || spec === AIR || ALOOF.test(parse(spec).name)) return false;
+    const boxes = boxesOf(spec);
+    return boxes.length === 1 && boxes[0].join() === '0,0,0,1,1,1';
+  };
+  /** Does a fence, pane or wall at x y z reach out toward `side`? */
+  const joins = (kind, x, y, z, side) => {
+    const [dx, , dz] = OFFSET[side];
+    const other = read(x + dx, y, z + dz);
+    if (!other) return false;
+    const otherKind = kindOf(other.name);
+    return whole(x + dx, y, z + dz)
+      || otherKind === kind
+      || ((kind === 'pane' || kind === 'wall') && (otherKind === 'pane' || otherKind === 'wall'))
+      || (otherKind === 'gate' && kind !== 'pane' && [leftOf(side), rightOf(side)].includes(other.props.facing ?? 'north'))
+      // the tall back of a stair is a whole face; it is on the side the stair faces
+      || (otherKind === 'stairs' && (other.props.facing ?? 'north') === opposite(side));
+  };
+
   const out = new Blueprint(plan.name);
+  const halves = []; // the other half of doors and beds, written in after everything else
+  const wallCells = [];
   for (const [x, y, z, spec] of plan) {
     if (spec === AIR) { out.set(x, y, z, spec); continue; }
     const { name, props } = read(x, y, z);
     const kind = kindOf(name);
     if (kind === 'stairs') {
       out.set(x, y, z, writeBlock(name, { ...props, shape: stairShape([x, y, z], props, read) }));
-    } else if (kind === 'fence' || kind === 'nether_fence' || kind === 'pane' || kind === 'wall') {
+    } else if (kind === 'fence' || kind === 'nether_fence' || kind === 'pane') {
       const arms = {};
-      for (const side of SIDES) {
-        const [dx, , dz] = OFFSET[side];
-        const other = read(x + dx, y, z + dz);
-        const otherKind = other ? kindOf(other.name) : null;
-        const joins = other && (
-          full.has(other.name)
-          || otherKind === kind
-          || ((kind === 'pane' || kind === 'wall') && (otherKind === 'pane' || otherKind === 'wall'))
-          || (otherKind === 'gate' && (kind === 'fence' || kind === 'nether_fence' || kind === 'wall') && [leftOf(side), rightOf(side)].includes(other.props.facing ?? 'north'))
-          // the tall back of a stair is a whole face; it is on the side the stair faces
-          || (otherKind === 'stairs' && (other.props.facing ?? 'north') === opposite(side))
-        );
-        arms[side] = kind === 'wall' ? (joins ? 'low' : 'none') : String(Boolean(joins));
-      }
-      if (kind === 'wall') {
-        const straight = (arms.north !== 'none' && arms.south !== 'none' && arms.east === 'none' && arms.west === 'none')
-          || (arms.east !== 'none' && arms.west !== 'none' && arms.north === 'none' && arms.south === 'none');
-        const above = read(x, y + 1, z);
-        // A wall under something rises to meet it, and a straight run needs no post.
-        if (above) for (const side of SIDES) if (arms[side] === 'low' && (full.has(above.name) || kindOf(above.name) === 'wall')) arms[side] = 'tall';
-        arms.up = String(!straight || Boolean(above && !full.has(above.name) && kindOf(above.name) !== 'wall'));
-      }
+      for (const side of SIDES) arms[side] = String(joins(kind, x, y, z, side));
       out.set(x, y, z, writeBlock(name, { ...props, ...arms }));
     } else {
       out.set(x, y, z, spec);
+      if (kind === 'wall') wallCells.push([x, y, z, name, props]);
     }
-    if (kind === 'door' && (props.half ?? 'lower') === 'lower' && !plan.has(x, y + 1, z)) {
-      out.set(x, y + 1, z, writeBlock(name, { ...props, half: 'upper' }));
-    }
+    // The game puts the other half there whatever the plan says, so air written there gives way.
+    if (kind === 'door' && (props.half ?? 'lower') === 'lower') halves.push([x, y + 1, z, writeBlock(name, { ...props, half: 'upper' })]);
     if (kind === 'bed' && (props.part ?? 'foot') === 'foot') {
       const [dx, , dz] = OFFSET[props.facing ?? 'north'];
-      if (!plan.has(x + dx, y, z + dz)) out.set(x + dx, y, z + dz, writeBlock(name, { ...props, part: 'head' }));
+      halves.push([x + dx, y, z + dz, writeBlock(name, { ...props, part: 'head' })]);
     }
+  }
+  for (const [x, y, z, spec] of halves) {
+    const there = plan.get(x, y, z);
+    if (there === undefined || there === AIR) out.set(x, y, z, spec);
+  }
+
+  // Walls, from the top down, since a wall takes its shape from what stands on it. The rule is
+  // the game's: an arm is tall when the block above covers it; the post stands unless the wall
+  // runs straight through (or crosses) with nothing above that calls for one.
+  wallCells.sort((a, b) => b[1] - a[1]);
+  for (const [x, y, z, name, props] of wallCells) {
+    const above = out.get(x, y + 1, z);
+    const over = above === undefined || above === AIR ? null : parse(above);
+    const face = over ? bottomFace(above) : NOTHING;
+    const arms = {};
+    for (const side of SIDES) arms[side] = !joins('wall', x, y, z, side) ? 'none' : covered(face, STRIP[side]) ? 'tall' : 'low';
+    const none = (side) => arms[side] === 'none';
+    let up;
+    if (over && kindOf(over.name) === 'wall' && over.props.up === 'true') up = true;
+    else if ((none('north') && none('south') && none('east') && none('west')) || none('north') !== none('south') || none('east') !== none('west')) up = true;
+    else if ((arms.north === 'tall' && arms.south === 'tall') || (arms.east === 'tall' && arms.west === 'tall')) up = false;
+    else up = Boolean(over && WANTS_POST.test(over.name)) || covered(face, POST);
+    out.set(x, y, z, writeBlock(name, { ...props, ...arms, up: String(up) }));
   }
   return out;
 }

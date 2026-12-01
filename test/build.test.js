@@ -3,7 +3,12 @@ import assert from 'node:assert/strict';
 import {
   planCells, ringOffsets, lineCells, bounds, supportOf, anchored, pickNext, buildOrder,
   standSpots, bestSpots, walkable, eyeDistance, enclosedColumns, pillarSites, pillarHeight, isRight, account, MAX_CELLS,
+  placing, openWays, forcedHinge, hingeHelp, sameAsPlaced, difference, blueprintCells, expectations, propSpot, supportPlan,
+  describeState, YAW, MAX_BLUEPRINT_CELLS,
 } from '../src/build.js';
+import { Blueprint, AIR, stateIdOf } from '../src/blueprint.js';
+import { gableRoof, hipRoof } from '../src/architecture.js';
+import { walls, floor } from '../src/shapes.js';
 
 const keys = (cells) => new Set(cells.map((c) => `${c.x},${c.y},${c.z}`));
 /** Flat ground: everything below y = 64 is solid. */
@@ -336,4 +341,430 @@ test('account: placed, already right, failed with cell and reason, scaffolding, 
   assert.match(account({ ...base, scaffoldPlaced: 4, scaffoldRemoved: 4 }), /removed 4; none is left\./);
   // the body's job report rewrites messages that contain these words
   assert.doesNotMatch(text, /no path|timeout|took to long|goal was changed|path was stopped/i);
+  // what a blueprint build adds: blocks taken back, cells dug empty, temporary supports
+  const more = account({ ...base, redone: 2, cleared: 3, propped: 2, scaffoldRemoved: 2 });
+  assert.match(more, /2 times a block of mine came out turned another way than planned; I took it back and tried again\./);
+  assert.match(more, /Dug out 3 cells that the plan wants empty\./);
+  assert.match(more, /I climbed on 0 dirt blocks, set 2 more as temporary supports, and removed 2; none is left\./);
+  assert.match(account({ ...base, redone: 1 }), /Once a block of mine came out turned another way/);
+});
+
+// ----------------------------------------------------------------- blueprints
+//
+// How a written block is placed. Every rule below was first tried in a world
+// (scripts/blueprint-try.js kinds) and read back; these tests keep the rules
+// from drifting.
+
+const BELOW = [0, -1, 0];
+const ABOVE = [0, 1, 0];
+const EAST = [1, 0, 0];
+const WEST = [-1, 0, 0];
+const SOUTH = [0, 0, 1];
+const NORTH = [0, 0, -1];
+const refs = (spec) => placing(spec).ways.map((w) => w.ref);
+const wayAt = (spec, ref) => placing(spec).ways.find((w) => w.ref.join() === ref.join());
+/** A cell holding a written block, as the builder has it. */
+const cell = (spec, x = 0, y = 64, z = 0) => ({ x, y, z, spec, how: placing(spec), item: placing(spec).item });
+/** What the game has for a written block, as a neighbour to click. */
+const block = (spec) => describeState(stateIdOf(spec));
+/** A world of the flat ground plus these blocks: [x, y, z, spec]. */
+const worldOf = (...blocks) => (x, y, z) => {
+  const b = blocks.find((p) => p[0] === x && p[1] === y && p[2] === z);
+  return b ? block(b[3]) : y < 64;
+};
+
+test('yaw: 0 looks north, and it grows turning left', () => {
+  assert.deepEqual(YAW, { north: 0, west: Math.PI / 2, south: Math.PI, east: -Math.PI / 2 });
+});
+
+test('placing stairs: they face where I look; the upper kind comes from a ceiling or the upper half of a side', () => {
+  const low = placing('oak_stairs[facing=east]');
+  assert.equal(low.item, 'oak_stairs');
+  assert.equal(low.kind, 'stairs');
+  assert.deepEqual(low.props, { facing: 'east', half: 'bottom', shape: 'straight', waterlogged: 'false' });
+  assert.deepEqual(refs('oak_stairs[facing=east]'), [BELOW, EAST, WEST, SOUTH, NORTH]);
+  for (const w of low.ways) assert.deepEqual([w.yaw, w.pitch], [YAW.east, 0]);
+  assert.deepEqual(wayAt('oak_stairs[facing=east]', BELOW).delta, [0.5, 1, 0.5], 'the top of the block below');
+  assert.deepEqual(wayAt('oak_stairs[facing=east]', EAST).delta, [0, 0.25, 0.5], 'the lower half of the face that looks at the cell');
+  assert.deepEqual(wayAt('oak_stairs[facing=east]', NORTH).delta, [0.5, 0.25, 1]);
+  const top = 'oak_stairs[facing=north,half=top]';
+  assert.deepEqual(refs(top), [ABOVE, EAST, WEST, SOUTH, NORTH], 'never the block below: that gives the lower kind');
+  assert.deepEqual(wayAt(top, ABOVE).delta, [0.5, 0, 0.5]);
+  assert.deepEqual(wayAt(top, WEST).delta, [1, 0.75, 0.5]);
+  for (const w of placing(top).ways) assert.equal(w.yaw, YAW.north);
+  // the corner it takes is the server's, so it is not something to place by
+  assert.ok(placing(top).settled.has('shape'));
+  assert.deepEqual(placing('oak_stairs[facing=east,shape=outer_left]').ways, low.ways);
+});
+
+test('placing slabs: lower, upper, and a double as two clicks', () => {
+  assert.deepEqual(refs('oak_slab'), [BELOW, EAST, WEST, SOUTH, NORTH]);
+  assert.equal(wayAt('oak_slab', SOUTH).delta[1], 0.25);
+  assert.deepEqual(refs('oak_slab[type=top]'), [ABOVE, EAST, WEST, SOUTH, NORTH]);
+  assert.equal(wayAt('oak_slab[type=top]', SOUTH).delta[1], 0.75);
+  for (const w of placing('oak_slab[type=top]').ways) assert.deepEqual([w.yaw, w.pitch], [null, null], 'any look will do');
+  const double = placing('oak_slab[type=double]');
+  assert.deepEqual([double.clicks, double.count, double.item], [2, 2, 'oak_slab']);
+  assert.equal(placing('oak_slab').clicks, 1);
+});
+
+test('placing pillars: the axis is that of the face clicked', () => {
+  assert.deepEqual(refs('oak_log'), [BELOW, ABOVE]);
+  assert.deepEqual(refs('oak_log[axis=x]'), [EAST, WEST]);
+  assert.deepEqual(refs('oak_log[axis=z]'), [SOUTH, NORTH]);
+  assert.deepEqual(refs('iron_chain[axis=x]'), [EAST, WEST]);
+  assert.deepEqual(refs('hay_block[axis=z]'), [SOUTH, NORTH]);
+  assert.equal(placing('oak_log[axis=x]').prop, true, 'a temporary neighbour will do');
+});
+
+test('placing what hangs on a wall, stands on a floor or hangs from a ceiling: the look decides', () => {
+  const torch = placing('wall_torch[facing=south]');
+  assert.equal(torch.item, 'torch');
+  assert.equal(torch.ways.length, 1);
+  assert.deepEqual(torch.ways[0], { ref: NORTH, delta: [0.5, 0.5, 1], yaw: YAW.north, pitch: 0, full: true }, 'looking at the wall behind it');
+  assert.equal(torch.prop, false, 'it would fall with a temporary wall');
+  assert.equal(torch.as, null, 'and nothing can be placed against it');
+  assert.deepEqual(placing('ladder[facing=east]').ways[0], { ref: WEST, delta: [1, 0.5, 0.5], yaw: YAW.west, pitch: 0, full: true });
+  // a torch on the floor: looking down, or a wall nearby would take it
+  const standing = placing('torch').ways;
+  assert.deepEqual(standing.map((w) => w.ref), [BELOW]);
+  assert.ok(standing[0].yaw === null && standing[0].pitch < -1.4);
+  const hanging = placing('lantern[hanging=true]').ways;
+  assert.deepEqual(hanging.map((w) => w.ref), [ABOVE]);
+  assert.ok(hanging[0].pitch > 1.4);
+  assert.ok(placing('lantern').ways[0].pitch < -1.4);
+  assert.deepEqual(refs('soul_lantern[hanging=true]'), [ABOVE]);
+  // levers and buttons: on a wall like a torch, on a floor or ceiling facing where I look
+  assert.deepEqual(placing('lever[face=wall,facing=south]').ways[0], { ref: NORTH, delta: [0.5, 0.5, 1], yaw: YAW.north, pitch: 0, full: true });
+  const onFloor = placing('lever[face=floor,facing=east]').ways[0];
+  assert.deepEqual([onFloor.ref, onFloor.yaw], [BELOW, YAW.east]);
+  assert.ok(onFloor.pitch < -1 && onFloor.pitch > -1.4, 'down, but not so steeply that the yaw means nothing');
+  const onCeiling = placing('stone_button[face=ceiling,facing=south]').ways[0];
+  assert.deepEqual([onCeiling.ref, onCeiling.yaw], [ABOVE, YAW.south]);
+  assert.ok(onCeiling.pitch > 1);
+});
+
+test('placing doors and beds: one item, two cells, facing where I look', () => {
+  const door = placing('oak_door[facing=north]');
+  assert.deepEqual([door.item, door.count, door.late, door.prop], ['oak_door', 1, true, false]);
+  assert.deepEqual(door.extra, [ABOVE]);
+  assert.equal(door.ways.length, 1);
+  assert.deepEqual(door.ways[0], { ref: BELOW, delta: [0.25, 1, 0.5], yaw: YAW.north, pitch: 0, full: true });
+  // the half of the floor block that is clicked hangs it, when the neighbours leave it open
+  const click = (facing, hinge) => placing(`oak_door[facing=${facing},hinge=${hinge}]`).ways[0].delta;
+  assert.deepEqual(click('north', 'right'), [0.75, 1, 0.5]);
+  assert.deepEqual(click('south', 'left'), [0.75, 1, 0.5]);
+  assert.deepEqual(click('south', 'right'), [0.25, 1, 0.5]);
+  assert.deepEqual(click('east', 'left'), [0.5, 1, 0.25]);
+  assert.deepEqual(click('east', 'right'), [0.5, 1, 0.75]);
+  assert.deepEqual(click('west', 'left'), [0.5, 1, 0.75]);
+  assert.deepEqual(click('west', 'right'), [0.5, 1, 0.25]);
+  const upper = placing('oak_door[facing=north,half=upper]');
+  assert.deepEqual([upper.item, upper.partOf, upper.ways.length], [null, BELOW, 0], 'the upper half comes with the lower');
+  const bed = placing('red_bed[facing=east]');
+  assert.deepEqual(bed.extra, [EAST], 'the head lies where I look');
+  assert.equal(bed.ways.length, 6);
+  for (const w of bed.ways) assert.equal(w.yaw, YAW.east);
+  assert.deepEqual(placing('red_bed[facing=east,part=head]').partOf, WEST);
+  for (const w of placing('oak_fence_gate[facing=west]').ways) assert.equal(w.yaw, YAW.west);
+});
+
+test('placing what has a front: most of it turns to face me', () => {
+  const look = (spec) => { const w = placing(spec).ways[0]; return [w.yaw, w.pitch]; };
+  assert.deepEqual(look('chest[facing=north]'), [YAW.south, 0]);
+  assert.deepEqual(look('furnace[facing=east]'), [YAW.west, 0]);
+  assert.deepEqual(look('carved_pumpkin[facing=west]'), [YAW.east, 0]);
+  assert.deepEqual(look('piston[facing=south]'), [YAW.north, 0]);
+  assert.equal(placing('chest[facing=north]').ways.length, 6, 'against anything');
+  // a single chest beside another needs a sneak, or the two become one
+  assert.equal(placing('chest[facing=north]').sneak, true);
+  assert.equal(placing('chest[facing=north,type=left]').sneak, false);
+  assert.ok(placing('chest').settled.has('type'));
+  // up and down are a matter of pitch alone
+  assert.deepEqual(look('barrel[facing=up]'), [null, -1.5]);
+  assert.deepEqual(look('dispenser[facing=down]'), [null, 1.5]);
+  // the exceptions: these face where I look, an anvil stands across it
+  assert.deepEqual(look('campfire[facing=west]'), [YAW.west, 0]);
+  assert.deepEqual(look('observer[facing=north]'), [YAW.north, 0]);
+  assert.deepEqual(look('observer[facing=up]'), [null, 1.5]);
+  assert.deepEqual(look('anvil[facing=east]'), [YAW.north, 0]);
+  // and these go by the face that is clicked, not by the look
+  assert.deepEqual(refs('hopper[facing=down]'), [BELOW]);
+  assert.deepEqual(refs('hopper[facing=east]'), [EAST]);
+  assert.deepEqual(refs('end_rod[facing=up]'), [BELOW]);
+  assert.deepEqual(refs('end_rod[facing=west]'), [EAST]);
+  // signs and banners turn their back to me, a head looks at me: sixteenths of a turn
+  assert.equal(placing('oak_sign[rotation=4]').ways[0].yaw, YAW.east);
+  assert.equal(placing('oak_sign[rotation=8]').ways[0].yaw, -Math.PI);
+  assert.equal(placing('skeleton_skull[rotation=4]').ways[0].yaw, YAW.west);
+});
+
+test('placing trapdoors: on the side face that was clicked, or by the look from a floor or a ceiling', () => {
+  const top = placing('oak_trapdoor[facing=west,half=top]').ways;
+  assert.deepEqual(top[0], { ref: EAST, delta: [0, 0.75, 0.5], yaw: null, pitch: null, full: false });
+  assert.deepEqual([top[1].ref, top[1].yaw], [ABOVE, YAW.east]);
+  const low = placing('oak_trapdoor[facing=north]').ways;
+  assert.deepEqual([low[0].ref, low[0].delta[1]], [SOUTH, 0.25]);
+  assert.deepEqual([low[1].ref, low[1].yaw], [BELOW, YAW.south]);
+});
+
+test('placing: what needs a floor, what the item is, what cannot be placed by hand', () => {
+  assert.deepEqual(refs('white_carpet'), [BELOW]);
+  assert.deepEqual(refs('dandelion'), [BELOW]);
+  assert.deepEqual(refs('rail'), [BELOW]);
+  assert.equal(refs('glass').length, 6);
+  assert.equal(refs('glass_pane').length, 6);
+  assert.deepEqual([...placing('glass_pane').settled], ['north', 'east', 'south', 'west'], 'the arms are the server\'s');
+  assert.ok(placing('cobblestone_wall').settled.has('up'));
+  assert.equal(placing('redstone_wall_torch[facing=north]').item, 'redstone_torch');
+  assert.match(placing('water').reason, /not something I can place by hand/);
+  assert.equal(placing('water').ways.length, 0);
+  assert.equal(placing('glass').reason, null);
+  assert.throws(() => placing('oak_stairs[facing=up]'), /facing cannot be "up"/);
+  assert.throws(() => placing('no_such_block'), /no block called/);
+});
+
+test('openWays: a cell waits until a neighbour is there that gives the written state', () => {
+  // a wall torch after its wall, and only on a whole block
+  const torch = cell('wall_torch[facing=south]', 0, 65, 0);
+  assert.equal(supportOf(torch, worldOf()), null);
+  assert.equal(supportOf(torch, worldOf([0, 65, 1, 'stone'])), null, 'the block on the wrong side does not help');
+  assert.equal(supportOf(torch, worldOf([0, 65, -1, 'stone'])), 'side');
+  assert.equal(supportOf(torch, worldOf([0, 65, -1, 'oak_fence'])), null);
+  assert.equal(supportOf(cell('torch'), worldOf()), 'below');
+  // an upper slab has no use for the floor
+  const upper = cell('oak_slab[type=top]');
+  assert.equal(supportOf(upper, worldOf()), null);
+  assert.equal(supportOf(upper, worldOf([1, 64, 0, 'stone'])), 'side');
+  assert.equal(supportOf(upper, worldOf([0, 65, 0, 'stone'])), 'above');
+  assert.equal(openWays(upper, worldOf([1, 64, 0, 'stone']))[0].delta[1], 0.75);
+  // a beam needs something at one of its ends
+  const beam = cell('oak_log[axis=x]');
+  assert.equal(supportOf(beam, worldOf()), null);
+  assert.equal(supportOf(beam, worldOf([0, 64, 1, 'stone'])), null);
+  assert.equal(supportOf(beam, worldOf([-1, 64, 0, 'stone'])), 'side');
+  // a lantern under its ceiling, a door on a whole block
+  assert.equal(supportOf(cell('lantern[hanging=true]', 0, 66, 0), worldOf()), null);
+  assert.equal(supportOf(cell('lantern[hanging=true]', 0, 66, 0), worldOf([0, 67, 0, 'oak_planks'])), 'above');
+  assert.equal(supportOf(cell('oak_door', 0, 65, 0), worldOf([0, 64, 0, 'oak_slab'])), null);
+  assert.equal(supportOf(cell('oak_door'), worldOf()), 'below');
+  // a plain yes from the world counts as a whole block
+  assert.equal(supportOf(torch, (x, y, z) => z === -1), 'side');
+  // a cell without `how` is a plain block, as in a plan of shapes
+  assert.equal(supportOf({ x: 0, y: 64, z: 0, item: 'dirt' }, worldOf()), 'below');
+});
+
+test('openWays: a slab is never placed by clicking a slab it would fill up instead', () => {
+  const lower = cell('oak_slab', 0, 65, 0);
+  assert.equal(supportOf(lower, worldOf([0, 64, 0, 'oak_slab'])), null, 'on a lower slab of its own kind the click makes a double of that one');
+  assert.equal(supportOf(lower, worldOf([0, 64, 0, 'spruce_slab'])), 'below');
+  assert.equal(supportOf(lower, worldOf([0, 64, 0, 'oak_slab[type=double]'])), 'below');
+  assert.equal(supportOf(lower, worldOf([1, 65, 0, 'oak_slab'])), 'side', 'the lower half of a lower slab beside it is safe');
+  const upper = cell('oak_slab[type=top]', 0, 65, 0);
+  assert.equal(supportOf(upper, worldOf([1, 65, 0, 'oak_slab'])), null, 'its upper half is not');
+  assert.equal(supportOf(upper, worldOf([1, 65, 0, 'oak_slab[type=top]'])), 'side');
+  assert.equal(supportOf(upper, worldOf([0, 66, 0, 'oak_slab[type=top]'])), null);
+  // other blocks do not care
+  assert.equal(supportOf(cell('oak_planks', 0, 65, 0), worldOf([0, 64, 0, 'oak_slab'])), 'below');
+});
+
+test('doors: the neighbours hang it before the click does', () => {
+  const beside = (...blocks) => (dx, dy, dz) => { const b = blocks.find((p) => p[0] === dx && p[1] === dy && p[2] === dz); return b ? block(b[3]) : null; };
+  // facing north, the left is west
+  assert.equal(forcedHinge('oak_door', 'north', beside()), null);
+  assert.equal(forcedHinge('oak_door', 'north', beside([1, 0, 0, 'stone'])), 'right');
+  assert.equal(forcedHinge('oak_door', 'north', beside([-1, 1, 0, 'stone'])), 'left');
+  assert.equal(forcedHinge('oak_door', 'north', beside([-1, 0, 0, 'stone'], [1, 0, 0, 'stone'])), null, 'a doorway in a wall: the click decides');
+  assert.equal(forcedHinge('oak_door', 'north', beside([-1, 0, 0, 'stone'], [1, 0, 0, 'stone'], [1, 1, 0, 'stone'])), 'right');
+  assert.equal(forcedHinge('oak_door', 'north', beside([1, 0, 0, 'glass_pane'])), null, 'only whole blocks pull');
+  assert.equal(forcedHinge('oak_door', 'east', beside([0, 0, 1, 'stone'])), 'right', 'facing east, the right is south');
+  // a door on one side makes a pair: hinges on the outside
+  assert.equal(forcedHinge('oak_door', 'north', beside([-1, 0, 0, 'oak_door[facing=north,half=lower]'])), 'right');
+  assert.equal(forcedHinge('oak_door', 'north', beside([1, 0, 0, 'oak_door[facing=north,half=lower]'], [-1, 0, 0, 'stone'])), 'left');
+  assert.equal(forcedHinge('oak_door', 'north', beside([-1, 0, 0, 'spruce_door[facing=north,half=lower]'])), null, 'another kind of door is no partner');
+
+  // hanging it against the neighbours: temporary blocks on the hinge side until the two sides are even
+  assert.equal(hingeHelp('oak_door', 'north', 'left', beside()), null);
+  assert.equal(hingeHelp('oak_door', 'north', 'right', beside([1, 0, 0, 'stone'])), null, 'the wall already hangs it as planned');
+  assert.deepEqual(hingeHelp('oak_door', 'north', 'left', beside([1, 0, 0, 'stone'], [1, 1, 0, 'stone'])), { spots: [[-1, 0, 0], [-1, 1, 0]] });
+  assert.deepEqual(hingeHelp('oak_door', 'north', 'left', beside([1, 0, 0, 'stone'], [1, 1, 0, 'stone'], [-1, 0, 0, 'stone'])), { spots: [[-1, 1, 0]] });
+  assert.deepEqual(hingeHelp('oak_door', 'south', 'right', beside([-1, 0, 0, 'stone'])), null, 'facing south, the right is west');
+  assert.deepEqual(hingeHelp('oak_door', 'south', 'left', beside([-1, 0, 0, 'stone'])), { spots: [[1, 0, 0]] });
+  assert.match(hingeHelp('oak_door', 'north', 'left', beside([1, 0, 0, 'stone'], [1, 1, 0, 'stone'], [-1, 0, 0, 'glass_pane'])).why, /hinge on the right, and the plan has it on the left/);
+  assert.match(hingeHelp('oak_door', 'north', 'left', beside([1, 0, 0, 'stone']), () => false).why, /hinge on the right/);
+  assert.match(hingeHelp('oak_door', 'north', 'left', beside([-1, 0, 0, 'oak_door[facing=north,half=lower]'])).why, /a pair/);
+});
+
+test('sameAsPlaced and difference: what the hands answer for, what the server settles, what is nobody\'s business', () => {
+  const how = placing('oak_stairs[facing=east]');
+  assert.ok(sameAsPlaced(block('oak_stairs[facing=east,shape=outer_left,waterlogged=true]'), how), 'the corner and the water are not the hands\'');
+  assert.ok(!sameAsPlaced(block('oak_stairs[facing=west]'), how));
+  assert.ok(!sameAsPlaced(block('oak_stairs[facing=east,half=top]'), how));
+  assert.ok(!sameAsPlaced(block('spruce_stairs[facing=east]'), how));
+  assert.ok(sameAsPlaced(block('oak_door[facing=north,open=true,powered=true]'), placing('oak_door[facing=north]')));
+  assert.ok(sameAsPlaced(block('oak_fence[east=true]'), placing('oak_fence')));
+  assert.ok(!sameAsPlaced(block('oak_slab'), placing('oak_slab[type=double]')));
+
+  assert.equal(difference('oak_stairs[facing=east]', 'oak_stairs[facing=east,half=bottom,shape=straight,waterlogged=true]'), null);
+  assert.deepEqual(difference('oak_stairs[facing=east,shape=straight]', 'oak_stairs[facing=east,half=bottom,shape=outer_left,waterlogged=false]'),
+    { kind: 'settled', props: ['shape'], text: 'oak_stairs shape: planned straight, is outer_left' });
+  assert.equal(difference('oak_stairs[facing=east]', 'oak_stairs[facing=west,half=bottom,shape=inner_left,waterlogged=false]').kind, 'placed', 'a wrong facing is not excused by a wrong corner');
+  assert.deepEqual(difference('oak_planks', 'air'), { kind: 'block', props: [], text: 'planned oak_planks, there is nothing' });
+  assert.equal(difference('oak_planks', 'spruce_planks').text, 'planned oak_planks, there is spruce_planks');
+  assert.equal(difference(AIR, 'cave_air'), null);
+  assert.equal(difference(AIR, 'short_grass').text, 'planned empty, there is short_grass');
+  // whether a door, a gate or a shutter stands open is part of the look, and the hands' to set; what powers it is not
+  assert.deepEqual(difference('oak_door[facing=north,open=true]', 'oak_door[facing=north,half=lower,hinge=left,open=false,powered=false]'),
+    { kind: 'placed', props: ['open'], text: 'oak_door open: planned true, is false' });
+  assert.equal(difference('oak_trapdoor[facing=west,open=true]', 'oak_trapdoor[facing=west,half=bottom,open=true,powered=true,waterlogged=false]'), null);
+  assert.equal(difference('iron_door[facing=north]', 'iron_door[facing=north,half=lower,hinge=left,open=true,powered=true]'), null, 'an iron door opens by redstone, not by hand');
+  assert.equal(difference('oak_fence_gate[facing=east]', 'oak_fence_gate[facing=east,in_wall=true,open=false,powered=false]'), null);
+  assert.equal(difference('chest[type=left]', 'chest[facing=north,type=right,waterlogged=false]').kind, 'settled');
+});
+
+test('blueprintCells: world coordinates, cells that must be empty, and the other half of a door wherever the plan left it out', () => {
+  const plan = new Blueprint('doorway').fill([0, 0, 0], [2, 2, 0], 'stone_bricks').fill([1, 0, 0], [1, 1, 0], AIR).set(1, 0, 0, 'oak_door[facing=north]');
+  plan.set(0, 0, 1, AIR);
+  const cells = blueprintCells(plan, [10, 64, 20]);
+  assert.equal(cells.length, 10);
+  const at = (x, y, z) => cells.find((c) => c.x === x && c.y === y && c.z === z);
+  assert.deepEqual([at(10, 64, 20).spec, at(10, 64, 20).item, at(10, 64, 20).how.kind], ['stone_bricks', 'stone_bricks', 'plain']);
+  assert.equal(at(10, 64, 21).air, true);
+  assert.equal(at(11, 64, 20).how.kind, 'door');
+  // the plan cut the doorway two high with air; the game will put the door's upper half there all the same
+  const upper = at(11, 65, 20);
+  assert.ok(!upper.air);
+  assert.equal(upper.how.props.half, 'upper');
+  assert.deepEqual(upper.how.partOf, BELOW);
+  // a bed's head is written in by settle
+  const bed = blueprintCells(new Blueprint().set(0, 0, 0, 'red_bed[facing=east]'));
+  assert.deepEqual(bed.map((c) => [c.x, c.how.props.part]), [[0, 'foot'], [1, 'head']]);
+  // halves that do not fit are told, not built
+  const alone = blueprintCells(new Blueprint().set(0, 0, 0, 'oak_door[half=upper]'));
+  assert.match(alone[0].how.reason, /other half of this oak_door is not in the plan/);
+  const blocked = blueprintCells(new Blueprint().set(0, 0, 0, 'oak_door').set(0, 1, 0, 'stone'));
+  assert.match(blocked.find((c) => c.y === 0).how.reason, /its other half would be where the plan has stone/);
+  assert.equal(placing('oak_door').reason, null, 'and that is said of the one door only');
+  // stairs come settled, and are placed the same whatever their corner
+  const roof = blueprintCells(hipRoof({ width: 3, depth: 3, stairsBlock: 'oak_stairs', slabBlock: 'oak_slab', overhang: 0 }));
+  assert.ok(roof.some((c) => /shape=outer/.test(c.spec)));
+  // errors
+  assert.throws(() => blueprintCells([{ shape: 'box' }]), /not a blueprint/);
+  assert.throws(() => blueprintCells(new Blueprint()), /empty/);
+  assert.throws(() => blueprintCells(new Blueprint().set(0, 0, 0, 'no_such_block')), /no block called/);
+  assert.throws(() => blueprintCells(plan, [0, 0]), /must be \[x, y, z\]/);
+  assert.equal(MAX_BLUEPRINT_CELLS, 20_000);
+  assert.throws(() => blueprintCells(plan, [0, 0, 0], 5), /has 10 cells; the limit is 5/);
+});
+
+test('expectations: the plan settled, with the world around it in view', () => {
+  const plan = new Blueprint().set(0, 0, 0, 'oak_fence').set(1, 0, 0, 'oak_fence').set(3, 0, 0, 'oak_door[facing=north]').set(3, 1, 0, AIR);
+  const alone = expectations(plan, [10, 64, 10]);
+  assert.deepEqual(alone.map((e) => [e.x, e.y, e.z]), [[10, 64, 10], [11, 64, 10], [13, 64, 10], [13, 65, 10]]);
+  assert.equal(alone[0].want, 'oak_fence[east=true,north=false,south=false,west=false]');
+  assert.match(alone[3].want, /^oak_door\[.*half=upper/, 'the upper half, not the air the plan wrote');
+  // a wall of somebody else's stands west of the first post: the fence will reach for it
+  const beside = expectations(plan, [10, 64, 10], (x, y, z) => (x === 9 && y === 64 && z === 10 ? 'stone' : 'air'));
+  assert.equal(beside[0].want, 'oak_fence[east=true,north=false,south=false,west=true]');
+  assert.equal(beside.length, 4, 'and the wall itself is not part of the plan');
+});
+
+test('supportPlan: what holds on to what, and where one temporary block is needed', () => {
+  // two rows of a roof over an empty attic: the lower row stands on the wall, the upper touches nothing
+  const wall = [0, 1, 2, 3].map((z) => [0, 64, z, 'stone']);
+  const lower = [0, 1, 2, 3].map((z) => cell('oak_stairs[facing=east]', 0, 65, z));
+  const upperRow = [0, 1, 2, 3].map((z) => cell('oak_stairs[facing=east]', 1, 66, z));
+  const world = worldOf(...wall);
+  assert.equal(supportOf(upperRow[0], worldOf(...wall, ...lower.map((c) => [c.x, c.y, c.z, c.spec]))), null, 'a stair one down and one over is no neighbour');
+  const s = supportPlan([...lower, ...upperRow], world);
+  assert.deepEqual(s.propped.map((c) => [c.x, c.y, c.z]), [[1, 66, 0]], 'one block under the first of the row');
+  assert.equal(s.held.size, 8, 'and the rest of the row holds on to the first');
+  assert.deepEqual(s.adrift, []);
+  assert.deepEqual(propSpot(upperRow[0], worldOf(...wall, ...lower.map((c) => [c.x, c.y, c.z, c.spec]))), { x: 1, y: 65, z: 0, way: placing('oak_stairs[facing=east]').ways[0] });
+  // with gables the row starts on them and needs nothing
+  const gable = cell('oak_planks', 1, 65, 0);
+  assert.deepEqual(supportPlan([...lower, ...upperRow, gable], world).propped, []);
+  // nowhere to put the temporary block: the row will fail
+  const none = supportPlan([...lower, ...upperRow], world, () => false);
+  assert.deepEqual([none.propped.length, none.adrift.length, none.held.size], [0, 4, 4]);
+  assert.equal(anchored([...lower, ...upperRow], world).size, 4, 'anchored counts no temporary help');
+  // a beam with nothing at its ends gets one at an end; a wall torch without its wall gets nothing
+  const beam = cell('oak_log[axis=x]');
+  assert.deepEqual(propSpot(beam, worldOf()), { x: 1, y: 64, z: 0, way: placing('oak_log[axis=x]').ways[0] });
+  const torch = cell('wall_torch[facing=south]', 5, 65, 5);
+  assert.equal(propSpot(torch, worldOf()), null);
+  const t = supportPlan([beam, torch], worldOf());
+  assert.deepEqual([t.propped, t.adrift], [[beam], [torch]]);
+  // a plain block one above the ground can be propped, one far up cannot
+  assert.deepEqual(propSpot({ x: 0, y: 65, z: 0, item: 'glass' }, worldOf()), { x: 0, y: 64, z: 0, way: openWays({ x: 0, y: 65, z: 0 }, () => true)[0] });
+  assert.equal(propSpot({ x: 0, y: 67, z: 0, item: 'glass' }, worldOf()), null);
+  // a torch that stands gives its neighbours nothing to hold on to
+  const lamp = cell('torch');
+  const shelf = cell('oak_planks', 1, 65, 0);
+  assert.ok(!supportPlan([lamp, shelf], worldOf(), () => false).held.has('1,65,0'));
+});
+
+test('order of a blueprint: supports first, the door last, and every block has its way open at its turn', () => {
+  const hut = new Blueprint('hut');
+  hut.add(floor(5, 5, 'oak_planks'));
+  hut.add(walls(5, 3, 5, 'oak_planks'), [0, 1, 0]);
+  hut.add(floor(5, 5, 'oak_planks'), [0, 4, 0]);
+  hut.set(2, 1, 4, 'oak_door[facing=north]').set(2, 2, 4, AIR);
+  hut.set(1, 2, 1, 'wall_torch[facing=east]');
+  hut.set(2, 3, 2, 'lantern[hanging=true]');
+  hut.set(2, 2, 0, 'glass_pane');
+  hut.add(gableRoof({ width: 5, depth: 5, stairsBlock: 'oak_stairs', slabBlock: 'oak_slab', gable: 'oak_planks', overhang: 1 }), [0, 5, 0]);
+  const cells = blueprintCells(hut, [0, 63, 0]).filter((c) => !c.air && !c.how.partOf);
+  const order = buildOrder(cells, ground, { x: -3, y: 64, z: 2 });
+  assert.equal(order.length, cells.length);
+  const placed = new Map();
+  const world = (x, y, z) => { const c = placed.get(`${x},${y},${z}`); return c ? c.how.as : ground(x, y, z); };
+  for (const c of order) {
+    assert.ok(c.against, `${c.spec} at ${c.x} ${c.y} ${c.z} has a neighbour to be placed against`);
+    assert.ok(openWays(c, world).length > 0, `${c.spec} at ${c.x} ${c.y} ${c.z} has a way open at its turn`);
+    placed.set(`${c.x},${c.y},${c.z}`, c);
+  }
+  const turn = (x, y, z) => order.findIndex((c) => c.x === x && c.y === y + 63 && c.z === z);
+  assert.equal(turn(2, 1, 4), order.length - 1, 'the door goes in last');
+  assert.ok(turn(1, 2, 1) > turn(0, 2, 1), 'the torch after the wall it hangs on');
+  assert.ok(turn(2, 3, 2) > turn(2, 4, 2), 'the lantern after the ceiling, though it is lower');
+  assert.equal(supportPlan(cells, ground).propped.length, 0, 'the gables carry every row of the roof');
+  // without gables each row above the walls needs a start
+  const open = new Blueprint().add(walls(5, 2, 5, 'oak_planks')).add(gableRoof({ width: 5, depth: 5, stairsBlock: 'oak_stairs', slabBlock: 'oak_slab', overhang: 0 }), [0, 2, 0]);
+  const bare = supportPlan(blueprintCells(open, [0, 64, 0]), ground);
+  assert.equal(bare.adrift.length, 0);
+  assert.deepEqual(bare.propped.map((c) => c.y).sort(), [67, 67, 68], 'a start for each slope of the second row, and one for the ridge');
+  // a ceiling of upper slabs cannot start from the top of the wall: that click gives a lower slab
+  const lid = new Blueprint().add(walls(3, 1, 3, 'oak_planks')).add(floor(3, 3, 'oak_slab[type=top]'), [0, 1, 0]);
+  const lidded = supportPlan(blueprintCells(lid, [0, 64, 0]), ground);
+  assert.deepEqual([lidded.propped.length, lidded.adrift.length, lidded.held.size], [1, 0, 17]);
+});
+
+test('pickNext: a door waits for everything else that can be placed, even what is higher', () => {
+  const door = cell('oak_door', 0, 64, 0);
+  const plank = cell('oak_planks', 3, 64, 0);
+  const upper = cell('oak_planks', 3, 65, 0);
+  assert.equal(pickNext([door, plank, upper], ground, { x: 0, y: 64, z: 0 }).cell, plank);
+  const firm = (x, y, z) => ground(x, y, z) || (x === 3 && y === 64 && z === 0);
+  assert.equal(pickNext([door, upper], firm, { x: 0, y: 64, z: 0 }).cell, upper);
+  assert.equal(pickNext([door], firm, { x: 0, y: 64, z: 0 }).cell, door);
+});
+
+test('pillarSites: also under what is built, and not where an eave leaves no room to climb', () => {
+  // a roof at y 68 over x and z from 0 to 6, with one hole in the middle still to be filled
+  const hole = { x: 3, y: 68, z: 3 };
+  const roofed = { solid: (x, y, z) => y < 64 || (y === 68 && x >= 0 && x <= 6 && z >= 0 && z <= 6 && !(x === 3 && z === 3)), name: () => 'air' };
+  const sites = pillarSites([hole], roofed, { isPlanColumn: (x, z) => x === 3 && z === 3 });
+  assert.ok(!sites.some((s) => s.x === 3 && s.z === 3));
+  const under = sites.find((s) => s.x === 2 && s.z === 3 && s.base === 64);
+  assert.ok(under, 'from the floor under the roof');
+  assert.deepEqual(under.serves, [hole]);
+  assert.ok(sites.some((s) => s.x === 2 && s.z === 3 && s.base === 69), 'and from on top of it, if a walk leads there');
+  // a ledge two over the ground: no climbing under it, so nothing far above is served from there
+  const far = { x: 12, y: 70, z: 10 };
+  const ledge = { solid: (x, y, z) => y < 64 || (x === 10 && y === 66 && z === 10), name: () => 'air' };
+  const around = pillarSites([far], ledge, { isPlanColumn: () => false });
+  assert.ok(!around.some((s) => s.x === 10 && s.z === 10 && s.base === 64));
+  assert.ok(around.some((s) => s.x === 10 && s.z === 10 && s.base === 67));
+  assert.ok(around.some((s) => s.x === 11 && s.z === 10 && s.base === 64));
 });
