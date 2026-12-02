@@ -117,6 +117,26 @@ export function buried(here, above, abovePlanned = false) {
 }
 
 /**
+ * Under the ground: somewhere straight above the cell there is natural
+ * ground. That is the roof of a cave. A pier drawn down to the deepest sea
+ * bed passes through caves under a shore; nobody can see into one and nobody
+ * can get to it without digging, so its air, its water and its floor are
+ * left like the ground around them. (The first real build found one under an
+ * island, and spent its time looking for a way in until the server gave up
+ * on it.) `column(dy)` gives what the world has dy cells above, as
+ * { name, solid }. Whoever asks must leave the plan's own blocks out of it:
+ * a wall of andesite over a doorway is not the ground.
+ */
+export function underGround(column, reach = 48) {
+  for (let dy = 1; dy <= reach; dy++) {
+    const v = column(dy);
+    if (!v || v.name === null || v.name === undefined) return false;
+    if (isGround(v)) return true;
+  }
+  return false;
+}
+
+/**
  * What becomes of one cell of the plan, given the world as it is:
  *   { is: 'right' }                      it already holds what the plan wants
  *   { is: 'place', dig, half }           to be placed; `dig`: after breaking natural ground or kelp; `half`: one slab of two is there
@@ -145,10 +165,13 @@ export function fate(cell, world, { replace = false, right = () => false, planne
   // One slab of a double is no obstacle: the second completes it.
   const half = cell.how?.clicks === 2 && name === cell.how.name;
   let dig = false;
+  // Is there a roof of natural ground over this cell? (What the plan itself has built above it is not ground.)
+  const roofed = () => underGround((dy) => (planned(cell.x, cell.y + dy, cell.z) ? { name: 'of the plan', solid: true } : world(cell.x, cell.y + dy, cell.z)));
+  if (!here.solid && roofed()) return { is: 'buried' };
   if (!REPLACEABLE.test(name) && !half) {
     if (SEA_PLANT.test(name)) dig = true;
     else if (natural(name)) {
-      if (buried(here, world(cell.x, cell.y + 1, cell.z), planned(cell.x, cell.y + 1, cell.z))) return { is: 'buried' };
+      if (buried(here, world(cell.x, cell.y + 1, cell.z), planned(cell.x, cell.y + 1, cell.z)) || (isGround(here) && roofed())) return { is: 'buried' };
       if (!replace) return { is: 'occupied', reason: `occupied by ${name}${hint}` };
       dig = true;
     } else {
@@ -671,6 +694,10 @@ class Flight {
     }
     this.spot = null;
     this.trace(`no way to hover at ${spot.x} ${spot.y} ${spot.z}; I am at ${xyz(bot.entity.position)}`);
+    // Looking for a way that is not there takes a second or two of thinking with no pause in it.
+    // Several of those in a row, and the server hears nothing from me for so long that it lets
+    // go of the connection. So: a real pause, in which what the server sent is answered.
+    await sleep(60);
     return false;
   }
 

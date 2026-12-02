@@ -300,7 +300,9 @@ written by a helper Claude and are used by the test player only.
   broken first, since the game will not place into it. A cell that is buried
   (natural ground there, and natural ground over it) is left and counted as
   "in the ground": a pier can be drawn down to the deepest part of the sea
-  bed and is not dug into the shore where the bed is higher. The top block of
+  bed and is not dug into the shore where the bed is higher. A cave under the
+  ground is left in the same way, its air, its water and its floor: nobody
+  sees into it and nobody gets to it without digging. The top block of
   natural ground is replaced only with `replace`. Cells the plan leaves out
   are never touched. A fish in a cell is waited for, a few seconds; a cell it
   will not leave is reported with its name.
@@ -324,9 +326,19 @@ in the world with other people builds with its hands.
 
 Measured on Paper 1.21.11 on a laptop: a box of plain blocks at 26 blocks a
 second; the Crossing, 12,307 blocks in a lake, in 9 minutes 21 seconds with
-no cell failed and every cell read back as planned. The first try in a real
-sea twenty blocks deep taught one more thing: the body's reflex to swim up
-when its air runs low has to stand down in creative mode, where nobody drowns.
+no cell failed and every cell read back as planned.
+
+Then the real one, in a strait seventy blocks across and twenty-one deep:
+13,280 blocks placed, 3,503 cells left in the ground, 13,649 of 13,649 read
+back as planned, and the beacon lit. It took four flights instead of one,
+and each stop taught something the lake had not. The body's reflex to swim up
+when its air runs low has to stand down in creative mode, where nobody
+drowns. Under the island there was a cave, a hundred cells of the pier's foot
+hanging in its hollow where no flight can reach: the search for a way in ran
+without a pause until the server let go of a body that no longer answered, so
+a cave is now left alone and a search that fails pauses. And the rule that
+leaves a cave alone must not take the plan's own andesite wall over a doorway
+for the ground, or the doors are never hung.
 
 ## Running it
 

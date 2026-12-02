@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { isGround, buried, fate, sweep, tiles, workOrder, hoverSpot, inTheWay, steps, account, FLY_REACH, TILE } from '../src/wings.js';
+import { isGround, buried, underGround, fate, sweep, tiles, workOrder, hoverSpot, inTheWay, steps, account, FLY_REACH, TILE } from '../src/wings.js';
 import { blueprintCells, eyeDistance } from '../src/build.js';
 import { Blueprint, AIR } from '../src/blueprint.js';
 
@@ -297,4 +297,26 @@ test('the account tells placed, already right, in the ground, failed, and the ra
   assert.match(text, /In the ground: 4/);
   assert.match(text, /Failed 1: 1 2 3 \(nothing above it to hang from\)\./);
   assert.match(text, /Temporary blocks \(dirt\): set 1, removed 1; none is left\./);
+});
+
+test('under the ground: a cave under a shore is left like the ground around it, its air, its water and its floor', () => {
+  // Ground from 60 down, but a cave from 44 to 47 (water in its lower half); the sea above 60.
+  const world = (x, y, z) => (y > 60 ? { name: 'water', solid: false } : y >= 44 && y <= 47 ? { name: y > 45 ? 'cave_air' : 'water', solid: false } : { name: 'stone', solid: true });
+  assert.equal(underGround((dy) => world(0, 46 + dy, 0)), true, 'the cave has a roof');
+  assert.equal(underGround((dy) => world(0, 61 + dy, 0)), false, 'the open sea has none');
+  assert.equal(underGround(() => ({ name: null })), false, 'what is not loaded is not known');
+  assert.equal(underGround((dy) => (dy > 60 ? { name: 'stone', solid: true } : { name: 'air', solid: false })), false, 'a roof very far overhead does not count');
+  for (const y of [44, 45, 46, 47]) assert.deepEqual(fate(one('stone_bricks', [0, y, 0]), world, { replace: true }), { is: 'buried' }, `the cave at ${y}`);
+  assert.deepEqual(fate(one('stone_bricks', [0, 43, 0]), world, { replace: true }), { is: 'buried' }, 'its floor: ground with water over it, but under a roof');
+  assert.deepEqual(fate(one('stone_bricks', [0, 60, 0]), world, { replace: true }), { is: 'place', dig: true, half: false }, 'the sea bed above it is still the surface');
+  assert.deepEqual(fate(one('stone_bricks', [0, 62, 0]), world, { replace: true }), { is: 'place', dig: false, half: false }, 'and the sea is the sea');
+});
+
+test('what the plan itself has built overhead is not the ground: a doorway under a wall of andesite is still a doorway', () => {
+  // An empty doorway at 64 and 65 with the plan's own andesite wall above it, standing on a beach.
+  const world = (x, y, z) => (y >= 66 && y <= 70 ? { name: 'andesite', solid: true } : y <= 63 ? { name: 'sand', solid: true } : { name: 'air', solid: false });
+  const planned = (x, y, z) => y >= 66 && y <= 70;
+  assert.deepEqual(fate(one('stone_bricks', [0, 64, 0]), world, { replace: true, planned }), { is: 'place', dig: false, half: false });
+  // the same andesite as a boulder that was there before is a roof
+  assert.deepEqual(fate(one('stone_bricks', [0, 64, 0]), world, { replace: true }), { is: 'buried' });
 });

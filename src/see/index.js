@@ -95,12 +95,20 @@ export async function createEyes({ version = '1.21.11', assetsDir } = {}) {
 
     // How far the picture reaches: the scene's radius, or less where the world stops being loaded
     // before that. Fog closes at that distance, so the edge of the loaded world is never a wall.
+    // Only what lies ahead counts: a camera at the edge of the loaded world, looking into it, sees
+    // as far as there is world, whatever is missing behind its back.
     let distance = view.radius ?? 128;
     const ecx = Math.floor(view.eye[0]) >> 4, ecz = Math.floor(view.eye[2]) >> 4, esy = Math.floor(view.eye[1]) >> 4;
     const chunks = Math.ceil(distance / 16);
+    const ahead = Math.hypot(forward[0], forward[2]);
     for (let cx = ecx - chunks; cx <= ecx + chunks; cx++) {
       for (let cz = ecz - chunks; cz <= ecz + chunks; cz++) {
         if (view.section(cx, esy, cz) !== undefined) continue;
+        if (ahead > 0.3) {
+          const tx = cx * 16 + 8 - view.eye[0], tz = cz * 16 + 8 - view.eye[2];
+          const far = Math.hypot(tx, tz);
+          if (far > 24 && (tx * forward[0] + tz * forward[2]) / (far * ahead) < 0.45) continue; // well off to the side, or behind
+        }
         const dx = Math.max(cx * 16 - view.eye[0], view.eye[0] - cx * 16 - 16, 0), dz = Math.max(cz * 16 - view.eye[2], view.eye[2] - cz * 16 - 16, 0);
         distance = Math.min(distance, Math.max(16, Math.hypot(dx, dz)));
       }
