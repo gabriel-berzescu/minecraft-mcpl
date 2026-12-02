@@ -111,6 +111,9 @@ function head({ D, foot, spring, deck, water }) {
   // The stair: round a post in the corner, from the floor at the foot up to the road. It is
   // turned so that it is entered from the room at the bottom and left toward the room at the top.
   p.add(spiral(deck - foot, { slabBlock: '#vault:slab', post: '#post' }).turned(1).anchored(), [1, foot + 1, z0 + 1]);
+  // A pier beside the stair's free corner: the one step in each turn that touches neither the
+  // post nor a wall has it to lean on.
+  p.fill([4, foot + 1, z0 + 3], [4, deck - 1, z0 + 3], '#post');
 
   // The door at the foot, on the landward side, a step up from the ground, between two lamp posts.
   p.set(0, foot + 1, mid, '#door[facing=east,half=lower,hinge=left]');
@@ -153,7 +156,7 @@ function head({ D, foot, spring, deck, water }) {
     if (x === -1 && z === mid) continue;
     p.set(x, top, z, stairs('#cornice:stairs', x < 0 ? 'east' : x > last ? 'west' : z < z0 ? 'south' : 'north', { top: true }));
   }
-  const roof = pointedRoof({ width: HEAD, depth: z1 - z0 + 1, stairsBlock: '#roof:stairs', block: '#roof', overhang: 1 });
+  const roof = pointedRoof({ width: HEAD, depth: z1 - z0 + 1, stairsBlock: '#roof:stairs', block: '#roof', overhang: 1, lined: true });
   p.add(roof, [0, top + 2, z0]);
   const tip = top + 2 + roof.bounds().max[1];
   p.set(4, tip + 1, mid, '#dark:wall');

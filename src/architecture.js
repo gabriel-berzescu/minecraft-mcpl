@@ -230,9 +230,13 @@ export function gableRoof({ width, depth, stairsBlock, slabBlock, gable, overhan
  * ring, but a ring may stand on whole courses of `block` before its sloping course of stairs.
  * `courses(k)` says how many, for the k-th ring counted from the eaves (0); the default is flat
  * at the eaves and steeper toward the tip. It ends in a block. Run it through `settle`.
- * @param o { width, depth, stairsBlock, block, overhang = 1, courses }
+ *
+ * A roof one stone thick cannot be laid by hand without help: each ring stands above and inside
+ * the last, touching it only by an edge. With `lined`, every ring gets a hidden course under it,
+ * inside the roof, which leans on the ring below and carries the ring above.
+ * @param o { width, depth, stairsBlock, block, overhang = 1, courses, lined = false }
  */
-export function pointedRoof({ width, depth, stairsBlock, block, overhang = 1, courses = (k) => (k < 2 ? 0 : k < 4 ? 1 : 2) }) {
+export function pointedRoof({ width, depth, stairsBlock, block, overhang = 1, courses = (k) => (k < 2 ? 0 : k < 4 ? 1 : 2), lined = false }) {
   const out = new Blueprint('pointed roof');
   let y = -overhang;
   for (let k = 0; ; k++) {
@@ -241,6 +245,7 @@ export function pointedRoof({ width, depth, stairsBlock, block, overhang = 1, co
     if (x1 > x2 || z1 > z2) break;
     const last = x1 === x2 || z1 === z2;
     const ring = (fn) => { for (let x = x1; x <= x2; x++) for (let z = z1; z <= z2; z++) if (x === x1 || x === x2 || z === z1 || z === z2) fn(x, z); };
+    if (lined && k > 0) ring((x, z) => out.set(x, y - 1, z, block));
     for (let i = k === 0 ? 0 : courses(k); i > 0; i--, y++) ring((x, z) => out.set(x, y, z, block));
     if (last) { ring((x, z) => out.set(x, y, z, block)); break; }
     ring((x, z) => out.set(x, y, z, stairs(stairsBlock, z === z1 ? 'south' : z === z2 ? 'north' : x === x1 ? 'east' : 'west')));

@@ -10,6 +10,7 @@
 //                                               what someone standing there would see
 //   --no-stage                                  without the design's stage (its water, its rock)
 //   --layers 3,4                                only these layers as text
+//   --standing                                  can it be laid by hand, every block against a neighbour?
 
 import { writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -30,6 +31,15 @@ if (!name) {
 const started = Date.now();
 const { plan, about, stage } = await loadDesign(name, JSON.parse(flag('options', '{}')), { turn: Number(flag('turn', 0)) });
 console.log(`${name}: ${about}\n${describePlan(plan)}\nDrawn in ${Date.now() - started} ms.`);
+
+if (has('standing')) {
+  // Can it be laid by hand, block on block? (Slow for a large design, so only when asked.)
+  const { standing, standingText } = await import('../src/standing.js');
+  const result = standing(plan);
+  console.log(standingText(result));
+  for (const c of result.loose.slice(0, Number(flag('standing', 20)) || 20)) console.log(`  ${c.x} ${c.y} ${c.z}  ${c.spec}`);
+  process.exit(0);
+}
 
 const out = flag('png');
 if (!out) {

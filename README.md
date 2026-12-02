@@ -180,14 +180,41 @@ A building can exist as a thought before it exists as blocks.
   needs.
 - **Shapes** (`src/shapes.js`): boxes, circles as people build them, rings
   whose cells join face to face for railings and panes, cylinders, domes,
-  cones, spires of stairs, arches, flights and spiral stairs.
-- **Architecture** (`src/architecture.js`): gable and hip roofs of stairs with
-  eaves and verges, and `settle`, which works out what the game works out by
-  itself when a block is placed (the corners of stairs, the arms of fences,
-  panes and walls, the top half of a door), so a picture of a plan shows no
-  gap that the built thing would not have.
+  cones, spires of stairs, flights and spiral stairs; arches whose underside
+  is cut to the half block with upside-down stairs and top slabs, round,
+  pointed or flat, ringed with their own stones; a stair that winds along a
+  round wall.
+- **Architecture** (`src/architecture.js`): gable, hip and pointed roofs of
+  stairs with eaves and verges, and `settle`, which works out what the game
+  works out by itself when a block is placed (the corners of stairs, the arms
+  of fences, panes and walls, the top half of a door), so a picture of a plan
+  shows no gap that the built thing would not have.
+- **Materials** (`src/materials.js`): a large building drawn in one block
+  looks like a model of itself, so a design can be drawn in roles (`#wall`,
+  `#wall:stairs[facing=east]`) and dressed afterwards. A palette gives each
+  role a block or a rule: a mix by weight, layers that change with height,
+  moss in clumps where the spray reaches. Every choice is a hash of the
+  cell's place, so the same design is the same building every time.
 - **The sketchbook** (`designs/`): each design is a small program that
-  returns a blueprint and takes options. So far a cottage and a lighthouse.
+  returns a blueprint and takes options. A design may also draw its stage,
+  what it should be shown standing in (the water under a bridge), which
+  appears in pictures and is never built.
+
+In the sketchbook so far: a cottage, a small lighthouse, and **the
+Crossing**, which is made of two more designs that also stand alone. `bridge`
+is a stone bridge of round arches on piers that run down into the sea like
+the bow of a boat, with pale arch rings, amethyst keystones and lanterns, and
+at each end either stairs or a bridgehead tower. `beacon` is a great
+lighthouse on a round sea bastion: the road passes through its foot between
+two gabled portals; inside are a keeper's hall, a shaft open from the hall to
+the watch room with a stair winding up its wall, a gallery, and a lamp room
+with a real beacon under a spire with a core of glass. The bastion is hollow:
+a water gate on either side, a quay, eight columns standing in the basin, a
+stair up to the terrace. So in `crossing` the road crosses above and a boat
+crosses below, the other way, and the two ways meet in the lighthouse. It was
+drawn first for its own sake and then redrawn for the strait it is to stand
+in, once that strait had been looked at and measured: seventy blocks of
+water, deep in the middle, so two arches of 21 and a tower on each shore.
 
 `design` draws one as pictures: alone on flat ground from any side, or laid
 into the world at a place, seen from where the body stands, so a tower can be
@@ -196,7 +223,13 @@ world changes. The same from a shell, without the game:
 
 ```
 node scripts/design.js lighthouse --png out --views SE,NW --options '{"height":19}'
+node scripts/design.js crossing --png out --eye "62 5 -22" --look "43 16 12" --label boat
 ```
+
+The second line puts the camera by hand, in the plan's own coordinates: what
+someone in a boat under the bridge would see, or someone standing in the
+keeper's hall looking up the well of the stair. A large design is judged from
+where people will stand in it, not only from the air.
 
 `build_design` builds one, every block with its orientation. In the game a
 block's orientation comes from how it is placed, not from choosing a state,

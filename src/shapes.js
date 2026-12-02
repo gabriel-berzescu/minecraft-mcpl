@@ -132,10 +132,15 @@ export function centred(shape, d) {
  * walked without jumping. Cells on one radius are level, so the stair is as wide as the band.
  * @param o { height: the whole climb in blocks, perTurn: blocks climbed in one full turn,
  *            from: where it starts, in turns (0 east, 0.25 south, 0.5 west, 0.75 north),
- *            clockwise: seen from above (true), slabBlock }
+ *            clockwise: seen from above (true), slabBlock, solid }
  * The last step's top is `height` above the first cell's floor.
+ *
+ * Slabs alone make a stair of floating treads, and a tread that touches only other treads has
+ * nothing to be placed against. With `solid` (a block), the stair is a ribbon of masonry one
+ * course thick: a high step is a whole block, a low step is a slab on a block, so its underside
+ * is closed and every step stands on something. It then reaches one course below y = 0.
  */
-export function helix(outer, inner, { height, perTurn, from = 0, clockwise = true, slabBlock }) {
+export function helix(outer, inner, { height, perTurn, from = 0, clockwise = true, slabBlock, solid }) {
   const out = new Blueprint('helix');
   const c = (outer - 1) / 2;
   for (const [x, , z] of annulus(outer, inner, 'x')) {
@@ -143,7 +148,10 @@ export function helix(outer, inner, { height, perTurn, from = 0, clockwise = tru
     const along = ((((angle - from) * (clockwise ? 1 : -1)) % 1) + 1) % 1;
     for (let turn = 0; (turn + along) * perTurn < height; turn++) {
       const step = Math.floor((turn + along) * perTurn * 2);
-      out.set(x, step >> 1, z, slab(slabBlock, { top: (step & 1) === 1 }));
+      const y = step >> 1, high = (step & 1) === 1;
+      if (!solid) out.set(x, y, z, slab(slabBlock, { top: high }));
+      else if (high) out.set(x, y, z, solid);
+      else { out.set(x, y, z, slab(slabBlock)); out.set(x, y - 1, z, solid); }
     }
   }
   return out;

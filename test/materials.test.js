@@ -2,9 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Blueprint, AIR, stateIdOf, parseBlock } from '../src/blueprint.js';
 import { chance, drift, blend, strata, patches, shapeOf, dress } from '../src/materials.js';
-import { stairs, slab, smoothArch, archCurve, helix, helixAngle, inArc, towardCentre, annulus, centred } from '../src/shapes.js';
+import { stairs, slab, smoothArch, archCurve, helix, helixAngle, inArc, towardCentre, annulus, centred, cylinder } from '../src/shapes.js';
 import { loadDesign } from '../src/designs.js';
-import { pointedRoof } from '../src/architecture.js';
+import { pointedRoof, settle } from '../src/architecture.js';
+import { standing, standingText } from '../src/standing.js';
 
 test('chance is steady: the same cell always gets the same number, and the numbers spread evenly', () => {
   assert.equal(chance(3, 70, -12, 5), chance(3, 70, -12, 5));
@@ -113,6 +114,34 @@ test('a helix climbs half a block at a time round its centre, and says where it 
   assert.equal(towardCentre(4, 1), 'west');
   assert.equal(towardCentre(-1, -4), 'south');
   assert.deepEqual(centred(annulus(5, 3, 'x'), 5).filter(([dx, dz]) => dx === 0 && dz === 0), [], 'the middle of an annulus is empty');
+});
+
+test('standing: what can be laid by hand block on block, and what would need a temporary block', async () => {
+  // a row of stairs in the air beside a wall, each a course above and a block inside the last: they touch by edges only
+  const thin = new Blueprint().fill([0, 0, 0], [0, 2, 0], 'stone').set(1, 3, 0, stairs('stone_stairs', 'east')).set(2, 4, 0, stairs('stone_stairs', 'east'));
+  const a = standing(settle(thin));
+  assert.deepEqual(a.loose.map((c) => [c.x, c.y, c.z]), [[1, 3, 0], [2, 4, 0]]);
+  assert.match(standingText(a), /2 blocks have no neighbour.*stone_stairs 2/);
+  // the same roof with a course under each ring stands
+  const lined = thin.set(1, 2, 0, 'stone').set(2, 3, 0, 'stone');
+  assert.equal(standing(settle(lined)).loose.length, 0);
+  // a hanging lantern wants the block above it, and nothing else will do
+  const lamp = new Blueprint().set(0, 0, 0, 'stone').set(0, 1, 0, 'lantern[hanging=true]');
+  assert.equal(standing(lamp).loose.length, 1);
+  assert.equal(standing(lamp.set(0, 2, 0, 'stone').set(1, 2, 0, 'stone').set(1, 1, 0, 'stone').set(1, 0, 0, 'stone')).loose.length, 0);
+  // a stair of slabs: a low step cannot be placed against the high step beside it
+  // (two wide, up the inside of a round wall: the outer treads lean on the wall, the inner ones on nothing)
+  const tower = () => cylinder(13, 9, 'stone').moved(0, -1, 0);
+  const treads = tower().add(helix(11, 7, { height: 7, perTurn: 12, slabBlock: 'oak_slab' }), [1, 0, 1]);
+  assert.ok(standing(treads).loose.length > 0, 'floating treads do not all stand');
+  const masonry = tower().add(helix(11, 7, { height: 7, perTurn: 12, slabBlock: 'stone_brick_slab', solid: 'stone_bricks' }), [1, 0, 1]);
+  assert.equal(standing(masonry).loose.length, 0, 'a solid stair does');
+  // and the Crossing was drawn so that it needs nothing temporary anywhere
+  const { plan } = await loadDesign('crossing');
+  const whole = standing(plan);
+  assert.equal(whole.impossible.length, 0);
+  assert.deepEqual(whole.loose.slice(0, 5), []);
+  assert.match(standingText(whole), /nothing temporary/);
 });
 
 test('a pointed roof grows steeper toward its tip and ends in one block', () => {

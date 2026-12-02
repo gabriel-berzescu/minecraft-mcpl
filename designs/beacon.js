@@ -65,6 +65,18 @@ export function draw({ deck = 14, foot = 3 } = {}) {
   for (let y = 0; y <= water + 2; y++) lay(annulus(DB + 2, DB, '#pier'), DB + 2, y);
   for (const [x, z] of centred(annulus(DB + 2, DB, 'x'), DB + 2)) plan.set(x, water + 3, z, stairs('#pier:stairs', towardCentre(x, z)));
 
+  // Twelve buttresses rise from the skirt to the cornice, one under each lamp post of the terrace,
+  // and between them, just under the water line, lamps that make the sea glow round the tower.
+  const skirt = centred(annulus(DB + 2, DB, 'x'), DB + 2);
+  const nearest = (a, r) => (best, cell) => (Math.hypot(cell[0] - r * Math.cos(a), cell[1] - r * Math.sin(a)) < Math.hypot(best[0] - r * Math.cos(a), best[1] - r * Math.sin(a)) ? cell : best);
+  for (let i = 0; i < 12; i++) {
+    const a = (i + 0.5) / 12 * 2 * Math.PI;
+    const [x, z] = skirt.reduce(nearest(a, 12));
+    plan.fill([x, water + 3, z], [x, deck - 1, z], '#wall');
+    const [lx, lz] = skirt.reduce(nearest(a + Math.PI / 12, 12));
+    if (Math.abs(lx) > 4) plan.set(lx, water - 1, lz, 'sea_lantern'); // not in the mouth of a water gate
+  }
+
   // --- the harbour inside the bastion ---
   // A water gate to the north and one to the south, so a boat can pass under the lighthouse the
   // other way from the road: an arch through the wall, lanterns beside it.
@@ -100,7 +112,7 @@ export function draw({ deck = 14, foot = 3 } = {}) {
   plan.fill([0, deck - 4, 0], [0, deck - 1, 0], 'iron_chain[axis=y]');
   plan.set(0, deck - 5, 0, 'lantern[hanging=true]');
   // on the quay: posts to tie a boat to by the channel, and what a harbour collects
-  for (const [x, z] of [[4, 8], [-4, 8], [4, -8], [-4, -8]]) {
+  for (const [x, z] of [[4, 7], [-4, 7], [4, -7], [-4, -7]]) {
     plan.set(x, foot + 1, z, '#dark:wall');
     plan.set(x, foot + 2, z, '#lamp');
   }
@@ -108,19 +120,25 @@ export function draw({ deck = 14, foot = 3 } = {}) {
   plan.set(-8, foot + 1, 3, 'barrel[facing=up]');
   plan.set(-8, foot + 2, 3, 'barrel[facing=east]');
   plan.set(-9, foot + 1, 1, 'chest[facing=east]');
-  // The stair from the quay up to the terrace winds along the wall and comes out south of the tower.
-  const harbourStair = { perTurn: 24, height: deck + 1 - (foot + 1), from: 0.3 - (deck - foot) / 24 };
-  const stairwell = (x, z) => Math.hypot(x, z) > 7.5 && Math.hypot(x, z) < 9.5 && inArc(x, z, 0.18, 0.12);
+  // The stair from the quay up to the terrace: one block wide, close along the wall. It starts
+  // on the quay just east of the north channel, passes high over the south gate and comes out
+  // on the terrace south of the tower.
+  const harbourStair = { perTurn: 28, height: deck - foot, from: -0.18 };
+  const out = helixAngle(harbourStair, harbourStair.height); // where it reaches the terrace, in turns
+  const open = 3 / harbourStair.perTurn; // the part of it that needs the terrace open overhead
+  const stairwell = (x, z) => Math.hypot(x, z) > 8.5 && Math.hypot(x, z) < 9.5 && inArc(x, z, out - open, open);
 
   // --- the terrace ---
   for (const [x, z] of centred(disc(DB, 'x'), DB)) {
     const r = Math.hypot(x, z);
     plan.set(x, deck, z, stairwell(x, z) ? AIR : r > 10.4 ? '#curb' : '#road');
   }
-  lay(helix(DB - 4, DB - 8, { ...harbourStair, slabBlock: '#vault:slab' }), DB - 4, foot + 1);
-  // a low wall round the stairwell: along its outer side and across the end one could fall in at
-  for (const [x, z] of centred(annulus(DB - 2, DB - 4, 'x'), DB - 2)) if (inArc(x, z, 0.165, 0.135)) plan.set(x, deck + 1, z, '#parapet:wall');
-  for (const [x, z] of centred(annulus(DB - 4, DB - 8, 'x'), DB - 4)) if (inArc(x, z, 0.155, 0.025)) plan.set(x, deck + 1, z, '#parapet:wall');
+  lay(helix(DB - 4, DB - 6, { ...harbourStair, slabBlock: '#vault:slab', solid: '#vault' }), DB - 4, foot + 1);
+  // a low wall round the stairwell: along both its sides and across the end one could fall in at
+  for (const [d, inner] of [[DB - 2, DB - 4], [DB - 6, DB - 8]]) {
+    for (const [x, z] of centred(annulus(d, inner, 'x'), d)) if (inArc(x, z, out - open - 0.02, open + 0.02)) plan.set(x, deck + 1, z, '#parapet:wall');
+  }
+  for (const [x, z] of centred(annulus(DB - 4, DB - 6, 'x'), DB - 4)) if (inArc(x, z, out - open - 0.02, 0.02)) plan.set(x, deck + 1, z, '#parapet:wall');
   for (const [x, z] of centred(annulus(DB + 2, DB, 'x'), DB + 2)) {
     if (!road(x, z)) plan.set(x, deck, z, stairs('#cornice:stairs', towardCentre(x, z), { top: true }));
   }
@@ -237,12 +255,23 @@ export function draw({ deck = 14, foot = 3 } = {}) {
 
   // the stair: up the wall of the lower shaft, a landing, then up the wall of the upper shaft
   const first = { from: 0, perTurn: 12, height: 17 };
-  lay(helix(M.lower - 2, M.lower - 6, { ...first, slabBlock: '#step:slab' }), M.lower - 2, Y(M.hall + 1));
+  const flight = helix(M.lower - 2, M.lower - 6, { ...first, slabBlock: '#step:slab', solid: '#step' });
+  lay(flight, M.lower - 2, Y(M.hall + 1));
+  // In the hall the wall stands a step back from the stair, so there the stair stands on books:
+  // shelves under it, from the floor up, as high as the hall is.
+  for (const [x, y, z] of flight) {
+    const c = (M.lower - 3) / 2;
+    if (y > 3) continue; // the first third of a turn; beyond it the keeper's bed stands under the stair
+    for (let below = y - 1; below >= 0; below--) {
+      const at = [x - c, Y(M.hall + 1) + below, z - c];
+      if (!plan.has(...at)) plan.set(...at, 'bookshelf');
+    }
+  }
   const turn = helixAngle(first, first.height);
   const landingY = Y(M.hall + first.height); // the course whose top the first flight reaches
   for (const [x, z] of centred(annulus(M.lower - 2, M.upper - 6, 'x'), M.lower - 2)) if (inArc(x, z, turn, 0.14)) plan.set(x, landingY, z, '#floor');
   const second = { from: turn + 0.14, perTurn: 9, height: Y(M.watch) - landingY };
-  lay(helix(M.upper - 2, M.upper - 6, { ...second, slabBlock: '#step:slab' }), M.upper - 2, landingY + 1);
+  lay(helix(M.upper - 2, M.upper - 6, { ...second, slabBlock: '#step:slab', solid: '#step' }), M.upper - 2, landingY + 1);
   const arrival = helixAngle(second, second.height);
 
   // the watch room: a floor with the stair coming up through it, windows all round, a ladder to the gallery
@@ -322,6 +351,8 @@ export function draw({ deck = 14, foot = 3 } = {}) {
   let dy = top + 1;
   for (let d = M.spire, n = 0; d >= 3; d -= 2, n++) {
     const courses = n < 2 ? 0 : n < 4 ? 1 : 2; // whole courses under the sloping one
+    // a hidden floor inside, level with the ring below, for this ring to stand on
+    if (n > 0) lay(disc(d, '#roof'), d, Y(dy - 1));
     for (let i = 0; i < courses; i++) lay(ring(d, '#roof'), d, Y(dy++));
     for (const [x, z] of centred(ring(d, 'x'), d)) plan.set(x, Y(dy), z, stairs('#roof:stairs', towardCentre(x, z)));
     dy++;
