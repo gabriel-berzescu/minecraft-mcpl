@@ -218,6 +218,10 @@ export function draw(options = {}) {
       plan.set(mid, deck - 1, side.z(0), '#key');
       plan.set(mid, deck - 1, side.z(1), '#key');
     }
+    // a lantern under the crown of the arch, hung from a boss, for whoever passes below at night
+    const crown = spring + Math.floor(rise);
+    plan.set(mid, crown, (D - 1) / 2, '#vault');
+    plan.set(mid, crown - 1, (D - 1) / 2, 'lantern[hanging=true]');
   }
 
   // --- the road, the cornice, the parapet ---
@@ -232,7 +236,8 @@ export function draw(options = {}) {
         plan.set(x, deck, side.z(1), stairs('#cornice:stairs', side.toward, { top: true }));
         if (middle) {
           plan.set(x, deck + 1, side.z(1), '#post');
-          plan.set(x, deck + 2, side.z(1), slab('#cap:slab'));
+          plan.set(x, deck + 2, side.z(1), '#post:wall');
+          plan.set(x, deck + 3, side.z(1), '#lamp');
         } else plan.set(x, deck + 1, side.z(1), '#parapet:wall');
         continue;
       }

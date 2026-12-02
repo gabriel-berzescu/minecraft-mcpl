@@ -102,3 +102,33 @@ test('a scene saved to a file comes back the same', () => {
     rmSync(file, { force: true });
   }
 });
+
+test('a lit scene works out its light: the sky falls straight down and creeps sideways, a lamp glows in a closed room', async () => {
+  const { stateIdOf } = await import('../src/blueprint.js');
+  const stone = stateIdOf('stone'), lantern = stateIdOf('lantern');
+  // a closed stone room 5 x 5 x 5 at 2..6, a lantern on its floor; beside it a roof over open ground
+  const blockAt = (x, y, z) => {
+    if (y === 0) return stone; // the ground
+    const inRoom = x >= 2 && x <= 6 && y >= 1 && y <= 5 && z >= 2 && z <= 6;
+    if (inRoom) {
+      if (x === 2 || x === 6 || y === 5 || z === 2 || z === 6) return stone;
+      return x === 4 && y === 1 && z === 4 ? lantern : 0;
+    }
+    if (y === 4 && x >= 9 && x <= 13 && z >= 2 && z <= 6) return stone; // the roof on nothing
+    return 0;
+  };
+  const plain = makeScene({ eye: [0, 3, 0], dir: [1, 0, 0], from: [0, 0, 0], to: [15, 8, 15], blockAt });
+  assert.equal(plain.light(0, 0, 0), undefined, 'without lit there is no light at all');
+  const scene = makeScene({ eye: [0, 3, 0], dir: [1, 0, 0], from: [0, 0, 0], to: [15, 8, 15], blockAt, lit: true });
+  const light = scene.light(0, 0, 0);
+  const sky = (x, y, z) => light[index(x, y, z)] >> 4, lamp = (x, y, z) => light[index(x, y, z)] & 15;
+  assert.equal(sky(0, 3, 0), 15, 'open air is under the whole sky');
+  assert.equal(sky(4, 2, 4), 0, 'no sky reaches into the closed room');
+  assert.equal(lamp(4, 1, 4), 15, 'the lantern itself');
+  assert.equal(lamp(4, 2, 4), 14, 'one less a step away');
+  assert.equal(lamp(3, 3, 3), 15 - 4, 'and one less for every further step');
+  assert.equal(lamp(0, 3, 0), 0, 'none of it gets through the walls');
+  assert.equal(sky(11, 1, 4), 12, 'under the middle of the roof the sky comes in from the sides, three steps from the edge');
+  assert.equal(sky(9, 1, 4), 14, 'and under its edge it is one step from the open');
+  assert.equal(scene.light(5, 0, 5), 0xf0, 'outside the box the sky is open');
+});

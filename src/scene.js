@@ -25,6 +25,7 @@
 // Angles follow mineflayer: yaw 0 looks north (-z), yaw pi/2 looks west (-x); pitch is positive
 // upward. `forward` is given beside every yaw so nobody has to remember that.
 
+import minecraftData from 'minecraft-data';
 import { gzipSync, gunzipSync } from 'node:zlib';
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
@@ -217,8 +218,9 @@ export function gatherScene(bot, { eye, dir, radius = 128 } = {}) {
  * Only the box from `from` to `to` (inclusive corners) is asked about; everything else is air,
  * lit by an open sky.
  */
-export function makeScene({ version = '1.21.11', eye, dir, time, from, to, blockAt, entities = [], me = null }) {
+export function makeScene({ version = '1.21.11', eye, dir, time, from, to, blockAt, entities = [], me = null, lit = false }) {
   const states = new Map();
+  const lights = lit ? lightOf({ version, from, to, blockAt }) : null;
   for (let cx = from[0] >> 4; cx <= to[0] >> 4; cx++) {
     for (let cz = from[2] >> 4; cz <= to[2] >> 4; cz++) {
       for (let sy = from[1] >> 4; sy <= to[1] >> 4; sy++) {
@@ -250,8 +252,88 @@ export function makeScene({ version = '1.21.11', eye, dir, time, from, to, block
     me,
     entities,
     section: (cx, sy, cz) => (sy < -4 || sy > 19 ? 0 : states.get(sectionKey(cx, sy, cz)) ?? 0),
-    light: () => undefined,
+    // Without `lit` there is no light at all and the sky lights everything evenly. With it, light
+    // is worked out as the game would: from the open sky downward and sideways, and from every
+    // lamp outward. Outside the box the sky is open.
+    light: lights ? (cx, sy, cz) => lights.get(sectionKey(cx, sy, cz)) ?? 0xf0 : () => undefined,
   };
+}
+
+/**
+ * Sky light and block light for a box of blocks, the way the game spreads them: full sky light
+ * falls straight down through whatever lets it, and both kinds lose one level (or more, in water
+ * and leaves) with every step sideways. Returns a Map of section key -> Uint8Array(4096), each
+ * byte (sky << 4) | block.
+ */
+function lightOf({ version, from, to, blockAt }) {
+  const registry = minecraftData(version);
+  const W = to[0] - from[0] + 1, H = to[1] - from[1] + 1, D = to[2] - from[2] + 1;
+  const at = (x, y, z) => (y * D + z) * W + x;
+  const dims = new Map(); // state id -> [how much light it stops, how much it gives]
+  const stops = new Uint8Array(W * H * D), sky = new Uint8Array(W * H * D), lamp = new Uint8Array(W * H * D);
+  const queues = Array.from({ length: 16 }, () => []); // cells by light level, brightest handled first
+  for (let y = 0; y < H; y++) for (let z = 0; z < D; z++) for (let x = 0; x < W; x++) {
+    const id = blockAt(x + from[0], y + from[1], z + from[2]) | 0;
+    if (!id) continue;
+    let d = dims.get(id);
+    if (!d) {
+      const block = registry.blocksByStateId[id];
+      d = [Math.min(15, block?.filterLight ?? 15), Math.min(15, block?.emitLight ?? 0)];
+      dims.set(id, d);
+    }
+    const i = at(x, y, z);
+    stops[i] = d[0];
+    if (d[1]) { lamp[i] = d[1]; queues[d[1]].push(i); }
+  }
+  const spread = (level, start) => {
+    for (let l = 15; l > 1; l--) {
+      const queue = start[l];
+      for (let q = 0; q < queue.length; q++) {
+        const i = queue[q];
+        if (level[i] !== l) continue; // it was reached more brightly since
+        const x = i % W, z = Math.floor(i / W) % D, y = Math.floor(i / (W * D));
+        for (const [dx, dy, dz] of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]) {
+          const nx = x + dx, ny = y + dy, nz = z + dz;
+          if (nx < 0 || ny < 0 || nz < 0 || nx >= W || ny >= H || nz >= D) continue;
+          const n = at(nx, ny, nz);
+          const next = l - Math.max(1, stops[n]);
+          if (next > level[n]) { level[n] = next; start[next].push(n); }
+        }
+      }
+    }
+  };
+  spread(lamp, queues);
+  // The sky: straight down each column, then sideways from every cell it reached and from the
+  // open air around the box.
+  const open = Array.from({ length: 16 }, () => []);
+  for (let z = 0; z < D; z++) for (let x = 0; x < W; x++) {
+    let l = 15;
+    for (let y = H - 1; y >= 0 && l > 0; y--) {
+      const i = at(x, y, z);
+      l = Math.max(0, l - stops[i]);
+      if (l > sky[i]) { sky[i] = l; open[l].push(i); }
+    }
+  }
+  for (let y = 0; y < H; y++) for (let z = 0; z < D; z++) for (let x = 0; x < W; x++) {
+    if (x > 0 && x < W - 1 && z > 0 && z < D - 1) continue;
+    const i = at(x, y, z);
+    const l = 15 - Math.max(1, stops[i]);
+    if (l > sky[i]) { sky[i] = l; open[l].push(i); }
+  }
+  spread(sky, open);
+
+  const out = new Map();
+  for (let cx = from[0] >> 4; cx <= to[0] >> 4; cx++) for (let cz = from[2] >> 4; cz <= to[2] >> 4; cz++) for (let sy = from[1] >> 4; sy <= to[1] >> 4; sy++) {
+    const bytes = new Uint8Array(SECTION).fill(0xf0);
+    for (let i = 0; i < SECTION; i++) {
+      const x = ((cx << 4) | (i & 15)) - from[0], z = ((cz << 4) | ((i >> 4) & 15)) - from[2], y = ((sy << 4) | (i >> 8)) - from[1];
+      if (x < 0 || y < 0 || z < 0 || x >= W || y >= H || z >= D) continue;
+      const c = at(x, y, z);
+      bytes[i] = (sky[c] << 4) | lamp[c];
+    }
+    out.set(sectionKey(cx, sy, cz), bytes);
+  }
+  return out;
 }
 
 // --- to a file and back -------------------------------------------------------------------------

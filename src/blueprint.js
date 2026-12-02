@@ -274,7 +274,7 @@ export class Blueprint {
    * the way to look at a design before it exists. `ground` is a block for the floor under it
    * (null for none), `margin` how far the ground reaches beyond the plan.
    */
-  asScene({ eye, dir, time, ground, margin, stage = null, version = '1.21.11', entities = [] } = {}) {
+  asScene({ eye, dir, time, ground, margin, stage = null, lit = false, version = '1.21.11', entities = [] } = {}) {
     const b = this.bounds();
     if (!b) throw new Error('An empty blueprint has nothing to show.');
     // A stage is another plan in the same coordinates that is shown and never built: the water a
@@ -290,7 +290,7 @@ export class Blueprint {
     const ids = new Map();
     const idOf = (spec) => { if (!ids.has(spec)) ids.set(spec, stateIdOf(spec, version)); return ids.get(spec); };
     return makeScene({
-      version, eye, dir, time, from, to, entities,
+      version, eye, dir, time, from, to, entities, lit,
       blockAt: (x, y, z) => {
         const key = keyOf(x, y, z);
         const spec = this.cells.get(key) ?? stage?.cells.get(key);

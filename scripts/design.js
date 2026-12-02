@@ -11,6 +11,7 @@
 //   --no-stage                                  without the design's stage (its water, its rock)
 //   --layers 3,4                                only these layers as text
 //   --standing                                  can it be laid by hand, every block against a neighbour?
+//   --lit                                       work out the light: shadow inside, lamps (always on at night: --time 18000)
 
 import { writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -71,8 +72,11 @@ if (flag('eye')) {
     shots.push([from, orbit(plan, { from, elevation: Number(flag('elevation', 22)), fov, zoom: Number(flag('zoom', 1)) })]);
   }
 }
+// Light is worked out (sky, lamps, shadow) when asked for with --lit, and always at night, when
+// it is the whole picture. It takes a few seconds for a large design.
+const lit = has('lit') || (time.timeOfDay > 12500 && time.timeOfDay < 23500);
 for (const [label, camera] of shots) {
-  const scene = plan.asScene({ ...camera, time, version, stage: set });
+  const scene = plan.asScene({ ...camera, time, version, stage: set, lit });
   const shot = await eyes.render(scene, { width, height, fov });
   const file = `${out}-${label}.png`;
   writeFileSync(file, shot.png);
