@@ -1,0 +1,133 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { Blueprint, AIR, stateIdOf, parseBlock } from '../src/blueprint.js';
+import { chance, drift, blend, strata, patches, shapeOf, dress } from '../src/materials.js';
+import { stairs, slab, smoothArch, archCurve, helix, helixAngle, inArc, towardCentre, annulus, centred } from '../src/shapes.js';
+import { loadDesign } from '../src/designs.js';
+
+test('chance is steady: the same cell always gets the same number, and the numbers spread evenly', () => {
+  assert.equal(chance(3, 70, -12, 5), chance(3, 70, -12, 5));
+  assert.notEqual(chance(3, 70, -12, 5), chance(3, 70, -12, 6));
+  let sum = 0, low = 0;
+  for (let x = 0; x < 40; x++) for (let z = 0; z < 40; z++) { const c = chance(x, 3, z); assert.ok(c >= 0 && c < 1); sum += c; if (c < 0.25) low++; }
+  assert.ok(Math.abs(sum / 1600 - 0.5) < 0.03);
+  assert.ok(Math.abs(low / 1600 - 0.25) < 0.04);
+  // drift changes little from one cell to the next
+  let jump = 0;
+  for (let x = 0; x < 200; x++) jump = Math.max(jump, Math.abs(drift(x + 1, 0, 0, 8) - drift(x, 0, 0, 8)));
+  assert.ok(jump < 0.25);
+});
+
+test('blend mixes by weight, strata change with height, patches come in clumps', () => {
+  const mix = blend({ stone_bricks: 3, andesite: 1 });
+  const count = {};
+  for (let x = 0; x < 60; x++) for (let y = 0; y < 30; y++) { const b = mix(x, y, 0); count[b] = (count[b] ?? 0) + 1; }
+  assert.deepEqual(Object.keys(count).sort(), ['andesite', 'stone_bricks']);
+  assert.ok(Math.abs(count.andesite / 1800 - 0.25) < 0.04);
+
+  const layers = strata([[0, 'deepslate_bricks'], [10, 'stone_bricks'], [20, 'calcite']], { fray: 1 });
+  assert.equal(layers(4, 2, 4), 'deepslate_bricks');
+  assert.equal(layers(4, 15, 4), 'stone_bricks');
+  assert.equal(layers(4, 40, 4), 'calcite');
+  assert.equal(layers(0, -5, 0), 'deepslate_bricks', 'below the lowest layer it is still the lowest');
+
+  const mossy = patches('stone_bricks', 'mossy_stone_bricks', { share: 0.3, scale: 5 });
+  let moss = 0, sameAsNext = 0;
+  for (let x = 0; x < 80; x++) for (let y = 0; y < 40; y++) {
+    if (mossy(x, y, 0) === 'mossy_stone_bricks') moss++;
+    if (mossy(x, y, 0) === mossy(x + 1, y, 0)) sameAsNext++;
+  }
+  assert.ok(moss / 3200 > 0.12 && moss / 3200 < 0.5, `about a third is moss (${moss / 3200})`);
+  assert.ok(sameAsNext / 3200 > 0.8, 'neighbours mostly agree: clumps, not salt and pepper');
+  const dry = patches('stone_bricks', 'mossy_stone_bricks', { share: 0.5, where: () => 0 });
+  for (let x = 0; x < 50; x++) assert.equal(dry(x, 0, 0), 'stone_bricks');
+});
+
+test('every stone has its stairs, its slab and its wall, its own or a relation\'s', () => {
+  assert.equal(shapeOf('stone_bricks', 'stairs'), 'stone_brick_stairs');
+  assert.equal(shapeOf('deepslate_tiles', 'slab'), 'deepslate_tile_slab');
+  assert.equal(shapeOf('oak_planks', 'fence'), 'oak_fence');
+  assert.equal(shapeOf('cracked_stone_bricks', 'wall'), 'stone_brick_wall');
+  assert.equal(shapeOf('calcite', 'stairs'), 'diorite_stairs');
+  assert.equal(shapeOf('polished_diorite', 'wall'), 'diorite_wall');
+  assert.equal(shapeOf('calcite', 'stairs', { relations: { calcite: 'smooth_quartz' } }), 'smooth_quartz_stairs');
+  assert.throws(() => shapeOf('amethyst_block', 'stairs'), /no stairs that goes with amethyst_block/);
+});
+
+test('dress turns roles into blocks and keeps how each was turned', () => {
+  const plan = new Blueprint()
+    .set(0, 0, 0, '#wall')
+    .set(1, 0, 0, stairs('#wall:stairs', 'east', { top: true }))
+    .set(2, 0, 0, slab('#roof:slab'))
+    .set(3, 0, 0, '#post:wall')
+    .set(4, 0, 0, '#door[facing=north,half=lower]')
+    .set(5, 0, 0, 'lantern')
+    .set(6, 0, 0, AIR);
+  const dressed = dress(plan, { wall: 'stone_bricks', roof: () => 'deepslate_tiles', post: 'polished_diorite', door: 'spruce_door' });
+  assert.equal(dressed.get(0, 0, 0), 'stone_bricks');
+  assert.equal(dressed.get(1, 0, 0), 'stone_brick_stairs[facing=east,half=top]');
+  assert.equal(dressed.get(2, 0, 0), 'deepslate_tile_slab[type=bottom]');
+  assert.equal(dressed.get(3, 0, 0), 'diorite_wall');
+  assert.equal(dressed.get(4, 0, 0), 'spruce_door[facing=north,half=lower]');
+  assert.equal(dressed.get(5, 0, 0), 'lantern');
+  assert.equal(dressed.get(6, 0, 0), AIR);
+  assert.throws(() => dress(plan, { wall: 'stone_bricks' }), /role "roof"/);
+});
+
+test('a smooth arch is cut to the half block and ringed with its own stones', () => {
+  const curve = archCurve(15, 7.5);
+  assert.ok(curve(7.5, 7.4) < 0 && curve(7.5, 7.6) > 0, 'the crown of a round arch is half the span up');
+  assert.ok(curve(0.2, 5) > 0, 'near the leg, high up, is stone');
+  const a = smoothArch(15, 7.5, { height: 9, fill: 'stone', ring: 'calcite', ringStairs: 'diorite_stairs', ringSlab: 'diorite_slab' });
+  // symmetric left to right, with the stairs mirrored
+  for (const [x, y, , spec] of a) {
+    const other = a.get(14 - x, y, 0);
+    assert.ok(other, `${x} ${y} has its mirror`);
+    assert.equal(other.replace('facing=east', 'facing=WEST').replace('facing=west', 'facing=east').replace('WEST', 'west'), spec);
+  }
+  assert.equal(a.get(7, 6, 0), undefined, 'under the crown is open, and nothing is written there');
+  assert.equal(a.get(7, 7, 0), 'diorite_slab[type=top]', 'the crown is a slab in the upper half');
+  assert.equal(a.get(7, 8, 0), 'calcite', 'with a ring stone over it');
+  assert.ok(a.get(-1, 0, 0) === 'calcite' && a.get(15, 0, 0) === 'calcite', 'the ring starts on the legs');
+  assert.ok([...a].some(([, , , spec]) => spec.startsWith('diorite_stairs') && spec.includes('half=top')), 'the haunches are upside-down stairs');
+  assert.ok([...a].some(([, , , spec]) => spec === 'stone'), 'and plain wall above the ring');
+  const cut = smoothArch(5, 2.5, { height: 4, fill: 'stone', open: AIR });
+  assert.equal(cut.get(2, 0, 0), AIR, 'with open: AIR the passage is cut');
+  const pointed = archCurve(6, 6);
+  assert.ok(pointed(3, 5.9) < 0 && pointed(1, 5) > 0, 'a rise above half the span makes a pointed arch');
+});
+
+test('a helix climbs half a block at a time round its centre, and says where it ends', () => {
+  const flight = { height: 6, perTurn: 12, from: 0 };
+  const h = helix(11, 7, { ...flight, slabBlock: 'oak_slab' });
+  const steps = [...h].map(([x, y, z, spec]) => ({ dx: x - 5, dz: z - 5, top: y + (parseBlock(spec).props.type === 'top' ? 1 : 0.5) }));
+  assert.ok(steps.every((s) => s.top > 0 && s.top <= 6));
+  assert.ok(steps.some((s) => s.top === 6), 'the last step reaches the full height');
+  // along the outer edge, from east clockwise, no step rises more than half a block
+  const outer = steps.filter((s) => Math.hypot(s.dx, s.dz) > 4.4).sort((a, b) => a.top - b.top);
+  for (let i = 1; i < outer.length; i++) assert.ok(outer[i].top - outer[i - 1].top <= 0.5);
+  assert.ok(steps.filter((s) => s.top <= 1).every((s) => s.dx > 0), 'it starts on the east side');
+  assert.equal(helixAngle(flight, 6), 0.5, 'six blocks at twelve a turn end half a turn on, in the west');
+  assert.ok(inArc(-5, 0.1, 0.45, 0.1) && !inArc(5, 0, 0.45, 0.1));
+  assert.equal(towardCentre(4, 1), 'west');
+  assert.equal(towardCentre(-1, -4), 'south');
+  assert.deepEqual(centred(annulus(5, 3, 'x'), 5).filter(([dx, dz]) => dx === 0 && dz === 0), [], 'the middle of an annulus is empty');
+});
+
+test('the Crossing: a lighthouse in the middle of a bridge, every part where it should be', async () => {
+  const { plan, stage } = await loadDesign('crossing');
+  for (const [, , , spec] of plan) if (spec !== AIR) stateIdOf(spec);
+  const b = plan.bounds();
+  assert.ok(b.size[0] > 100 && b.size[1] > 60, 'long and tall');
+  const names = plan.blocks();
+  assert.equal(names.beacon, 1);
+  assert.equal(names.iron_block, 9, 'the beacon stands on its nine blocks');
+  assert.ok(names.amethyst_block > 100 && names.calcite > 500 && names.lantern > 40);
+  assert.equal(names.orange_bed, 2, 'the keeper has a bed (two halves)');
+  assert.ok(![...plan].some(([, , , spec]) => spec.startsWith('#')), 'no role is left undressed');
+  // the beam's way out: nothing but glass above the beacon
+  const [bx, by, bz] = [...plan].find(([, , , spec]) => spec === 'beacon');
+  for (let y = by + 1; y <= b.max[1]; y++) assert.ok([undefined, AIR, 'purple_stained_glass'].includes(plan.get(bx, y, bz)), `above the beacon at ${y}: ${plan.get(bx, y, bz)}`);
+  assert.ok(stage && [...stage].some(([, , , spec]) => spec === 'water'), 'it is shown standing in water');
+  assert.ok(![...plan].some(([, , , spec]) => spec === 'water'), 'and the water is not part of what is built');
+});

@@ -236,13 +236,15 @@ export function makeScene({ version = '1.21.11', eye, dir, time, from, to, block
       }
     }
   }
+  // The view reaches far enough that the whole scene stands in front of the fog, not in it.
+  const far = eye ? Math.hypot(...[0, 2].map((i) => Math.max(Math.abs(eye[i] - from[i]), Math.abs(eye[i] - to[i])))) : 0;
   return {
     version,
     minY: -64,
     maxY: 320,
     eye,
     dir,
-    radius: 128,
+    radius: Math.max(128, Math.ceil(far / 0.7)),
     time: { timeOfDay: 6000, rain: false, thunder: false, moonPhase: 0, ...time },
     biome: null,
     me,

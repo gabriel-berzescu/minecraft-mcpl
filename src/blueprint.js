@@ -274,20 +274,28 @@ export class Blueprint {
    * the way to look at a design before it exists. `ground` is a block for the floor under it
    * (null for none), `margin` how far the ground reaches beyond the plan.
    */
-  asScene({ eye, dir, time, ground = 'grass_block', margin = 24, version = '1.21.11', entities = [] } = {}) {
+  asScene({ eye, dir, time, ground, margin, stage = null, version = '1.21.11', entities = [] } = {}) {
     const b = this.bounds();
     if (!b) throw new Error('An empty blueprint has nothing to show.');
-    const from = [b.min[0] - margin, b.min[1] - 1, b.min[2] - margin];
-    const to = [b.max[0] + margin, b.max[1], b.max[2] + margin];
-    const groundId = ground ? stateIdOf(ground, version) : 0;
+    // A stage is another plan in the same coordinates that is shown and never built: the water a
+    // bridge crosses, the rock a tower stands on. With one, the flat ground is not needed.
+    const s = stage?.bounds() ?? null;
+    const floorBlock = ground === undefined ? (s ? null : 'grass_block') : ground;
+    const edge = margin ?? (s ? 0 : 24);
+    const low = s ? b.min.map((n, i) => Math.min(n, s.min[i])) : b.min;
+    const high = s ? b.max.map((n, i) => Math.max(n, s.max[i])) : b.max;
+    const from = [low[0] - edge, low[1] - 1, low[2] - edge];
+    const to = [high[0] + edge, high[1], high[2] + edge];
+    const groundId = floorBlock ? stateIdOf(floorBlock, version) : 0;
     const ids = new Map();
     const idOf = (spec) => { if (!ids.has(spec)) ids.set(spec, stateIdOf(spec, version)); return ids.get(spec); };
     return makeScene({
       version, eye, dir, time, from, to, entities,
       blockAt: (x, y, z) => {
-        const spec = this.cells.get(keyOf(x, y, z));
+        const key = keyOf(x, y, z);
+        const spec = this.cells.get(key) ?? stage?.cells.get(key);
         if (spec !== undefined) return idOf(spec);
-        return y === b.min[1] - 1 ? groundId : 0;
+        return y === low[1] - 1 ? groundId : 0;
       },
     });
   }

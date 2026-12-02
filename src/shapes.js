@@ -111,6 +111,58 @@ export function spire(d, stairsBlock, cap) {
   return out;
 }
 
+/**
+ * Which way a stair must face to climb toward the middle, for a cell dx east and dz south of
+ * it: the side of the square the cell lies nearest.
+ */
+export function towardCentre(dx, dz) {
+  if (Math.abs(dx) >= Math.abs(dz)) return dx > 0 ? 'west' : 'east';
+  return dz > 0 ? 'north' : 'south';
+}
+
+/** The cells of a round shape d across as [dx, dz] from its centre, in no particular order. */
+export function centred(shape, d) {
+  const c = (d - 1) / 2;
+  return [...shape].map(([x, , z]) => [x - c, z - c]);
+}
+
+/**
+ * A winding stair: every cell of the band between two circles is a step, and its height follows
+ * its angle round the centre, half a block at a time (a low slab, then a high one), so it is
+ * walked without jumping. Cells on one radius are level, so the stair is as wide as the band.
+ * @param o { height: the whole climb in blocks, perTurn: blocks climbed in one full turn,
+ *            from: where it starts, in turns (0 east, 0.25 south, 0.5 west, 0.75 north),
+ *            clockwise: seen from above (true), slabBlock }
+ * The last step's top is `height` above the first cell's floor.
+ */
+export function helix(outer, inner, { height, perTurn, from = 0, clockwise = true, slabBlock }) {
+  const out = new Blueprint('helix');
+  const c = (outer - 1) / 2;
+  for (const [x, , z] of annulus(outer, inner, 'x')) {
+    const angle = Math.atan2(z - c, x - c) / (2 * Math.PI); // 0 east, a quarter south
+    const along = ((((angle - from) * (clockwise ? 1 : -1)) % 1) + 1) % 1;
+    for (let turn = 0; (turn + along) * perTurn < height; turn++) {
+      const step = Math.floor((turn + along) * perTurn * 2);
+      out.set(x, step >> 1, z, slab(slabBlock, { top: (step & 1) === 1 }));
+    }
+  }
+  return out;
+}
+
+/**
+ * Where a winding stair is after climbing `climbed` blocks, in turns (the same measure as
+ * `from`): for putting a landing or the next flight where the last one ends.
+ */
+export function helixAngle({ from = 0, perTurn, clockwise = true }, climbed) {
+  return from + (clockwise ? 1 : -1) * (climbed / perTurn);
+}
+
+/** Is a cell dx, dz from the centre within the arc that starts at `from` and runs `length` turns clockwise? */
+export function inArc(dx, dz, from, length) {
+  const angle = Math.atan2(dz, dx) / (2 * Math.PI);
+  return ((((angle - from) % 1) + 1) % 1) < length;
+}
+
 /** A round tower wall (hollow) or a solid column, d across and h high. */
 export function cylinder(d, h, block, { hollow = true } = {}) {
   const layer = hollow ? ring(d, block) : disc(d, block);
@@ -206,6 +258,84 @@ export function arch(span, rise, block, { depth = 1, pointed = false } = {}) {
           if (touches) out.set(x + 1, y, z, block);
         }
       }
+    }
+  }
+  return out;
+}
+
+/**
+ * The curve of an arch as a measure: how far a point lies outside it. `t` runs across the opening
+ * from 0 to span, `y` up from the springing line. A rise of half the span is a round arch; more
+ * is a pointed one (two arcs meeting at the crown); less is a flat segment of a circle.
+ * @returns a function (t, y) -> distance in blocks, negative inside the opening
+ */
+export function archCurve(span, rise) {
+  if (rise >= span / 2) {
+    const R = (span * span / 4 + rise * rise) / span; // each half is an arc centred on the springing line
+    return (t, y) => {
+      if (y < 0) return Math.max(-t, t - span);
+      return Math.hypot((t <= span / 2 ? t - R : t - (span - R)), y) - R;
+    };
+  }
+  const R = (span * span / 4 + rise * rise) / (2 * rise); // one arc, its centre below the springing line
+  return (t, y) => (y < 0 ? Math.max(-t, t - span) : Math.max(Math.hypot(t - span / 2, y - (rise - R)) - R, -t, t - span));
+}
+
+/**
+ * The masonry over an arched opening, with its underside cut to the half block: whole blocks
+ * where the curve is steep, upside-down stairs where it leans, top slabs where it runs flat.
+ * The plan covers x from 0 to span - 1 (the opening's width) and y from 0 (the springing line)
+ * to height - 1, repeated `depth` times along z. The legs beside the opening are the caller's,
+ * except for the ring stones that stand on them: those are written at x = -1 and x = span.
+ * @param o { height, fill, ring, ringStairs, ringSlab, thickness, depth, open }
+ *          fill: the wall above; ring: the band of stones that follows the curve, `thickness`
+ *          stones deep, with the stairs and the slab cut from the same stone;
+ *          open: what to write into the opening (AIR to cut a passage through something, or
+ *          nothing, the default, to leave whatever is there).
+ */
+export function smoothArch(span, rise, { height = Math.ceil(rise) + 1, fill, ring = fill, ringStairs, ringSlab, thickness = 1, depth = 1, open } = {}) {
+  const out = new Blueprint('arch');
+  const outside = archCurve(span, rise);
+  // What each cell of the wall is: 'full', 'open', 'slab' (its upper half), 'west' or 'east'
+  // (an upside-down stair whose whole side is that way).
+  const cut = (x, y) => {
+    if (x < 0 || x >= span) return 'full';
+    if (y < 0) return 'open';
+    const q = (dx, dy) => outside(x + dx, y + dy) > 0; // the four quarters of the cell: is each one stone?
+    const ll = q(0.25, 0.25), lr = q(0.75, 0.25), ul = q(0.25, 0.75), ur = q(0.75, 0.75);
+    const count = ll + lr + ul + ur;
+    if (count === 4) return 'full';
+    if (count <= 1) return 'open';
+    if (count === 2 && ul && ur) return 'slab';
+    return ll || (ul && !ur) ? 'west' : 'east';
+  };
+  // The ring: whole stones that touch the opening, and then the stones that touch those.
+  const depthOf = new Map();
+  const key = (x, y) => `${x},${y}`;
+  let front = [];
+  for (let x = -1; x <= span; x++) for (let y = 0; y < height; y++) {
+    if (cut(x, y) === 'full' && (cut(x - 1, y) !== 'full' || cut(x + 1, y) !== 'full' || cut(x, y - 1) !== 'full')) { depthOf.set(key(x, y), 1); front.push([x, y]); }
+  }
+  for (let layer = 2; layer <= thickness; layer++) {
+    const next = [];
+    for (const [x, y] of front) for (const [nx, ny] of [[x - 1, y], [x + 1, y], [x, y + 1]]) {
+      if (nx < -1 || nx > span || ny >= height || cut(nx, ny) !== 'full' || depthOf.has(key(nx, ny))) continue;
+      depthOf.set(key(nx, ny), layer);
+      next.push([nx, ny]);
+    }
+    front = next;
+  }
+  for (let x = -1; x <= span; x++) {
+    for (let y = 0; y < height; y++) {
+      const what = cut(x, y);
+      const legs = x < 0 || x >= span;
+      let spec;
+      if (what === 'full') spec = depthOf.has(key(x, y)) ? ring : legs ? undefined : fill;
+      else if (what === 'open') spec = open;
+      else if (what === 'slab') spec = ringSlab ? slab(ringSlab, { top: true }) : open;
+      else spec = ringStairs ? stairs(ringStairs, what, { top: true }) : ring;
+      if (spec === undefined) continue;
+      for (let z = 0; z < depth; z++) out.set(x, y, z, spec);
     }
   }
   return out;

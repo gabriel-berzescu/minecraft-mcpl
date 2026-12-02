@@ -37,7 +37,17 @@ export async function loadDesign(name, options = {}, { turn = 0 } = {}) {
   const drawn = await module.default(options ?? {});
   if (!(drawn instanceof Blueprint) || !drawn.size) throw new Error(`designs/${clean}.js did not return a blueprint with anything in it.`);
   const quarters = Math.round(Number(turn) || 0);
-  return { name: clean, about: module.about ?? '', plan: settle((quarters ? drawn.turned(quarters) : drawn).anchored()) };
+  const turned = quarters ? drawn.turned(quarters) : drawn;
+  const b = turned.bounds();
+  const plan = settle(turned.moved(-b.min[0], -b.min[1], -b.min[2]));
+  // A design may also draw its stage: what it should be shown standing in (water, a rock), in the
+  // same coordinates as the plan. A stage is for pictures only; it is never built.
+  let stage = null;
+  if (typeof module.stage === 'function') {
+    const set = await module.stage(options ?? {});
+    if (set instanceof Blueprint && set.size) stage = settle((quarters ? set.turned(quarters) : set).moved(-b.min[0], -b.min[1], -b.min[2]));
+  }
+  return { name: clean, about: module.about ?? '', plan, stage };
 }
 
 // --- the camera -------------------------------------------------------------------------------------
