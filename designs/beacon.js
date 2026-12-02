@@ -26,6 +26,7 @@ export function palette(levels = {}) {
     trim: 'polished_diorite',
     roof: 'deepslate_tiles',
     glass: 'glass_pane',
+    stained: 'purple_stained_glass_pane',
     floor: 'spruce_planks',
     step: 'spruce_planks',
     deck: 'polished_andesite',
@@ -82,7 +83,8 @@ export function draw({ deck = 14, foot = 3 } = {}) {
   // A quay round the inside of the wall, cut by the channel; eight columns standing in the basin.
   for (const [x, z] of centred(annulus(DB - 4, DB - 8, 'x'), DB - 4)) {
     if (Math.abs(x) <= 3) continue;
-    plan.fill([x, 0, z], [x, foot - 1, z], '#pier');
+    // a shelf carried by the wall, not a mass down to the sea bed: the sea may be deep here
+    plan.fill([x, foot - 2, z], [x, foot - 1, z], '#pier');
     plan.set(x, foot, z, '#road');
   }
   for (const [x, z] of [[6, 3], [4, 6], [-4, 6], [-6, 3], [-6, -3], [-4, -6], [4, -6], [6, -3]]) {
@@ -94,6 +96,18 @@ export function draw({ deck = 14, foot = 3 } = {}) {
     const a = i / 8 * 2 * Math.PI;
     plan.set(Math.round(4.6 * Math.cos(a)), deck - 1, Math.round(4.6 * Math.sin(a)), 'lantern[hanging=true]');
   }
+  // one great lamp on a chain over the middle of the basin
+  plan.fill([0, deck - 4, 0], [0, deck - 1, 0], 'iron_chain[axis=y]');
+  plan.set(0, deck - 5, 0, 'lantern[hanging=true]');
+  // on the quay: posts to tie a boat to by the channel, and what a harbour collects
+  for (const [x, z] of [[4, 8], [-4, 8], [4, -8], [-4, -8]]) {
+    plan.set(x, foot + 1, z, '#dark:wall');
+    plan.set(x, foot + 2, z, '#lamp');
+  }
+  plan.set(-8, foot + 1, 2, 'barrel[facing=up]');
+  plan.set(-8, foot + 1, 3, 'barrel[facing=up]');
+  plan.set(-8, foot + 2, 3, 'barrel[facing=east]');
+  plan.set(-9, foot + 1, 1, 'chest[facing=east]');
   // The stair from the quay up to the terrace winds along the wall and comes out south of the tower.
   const harbourStair = { perTurn: 24, height: deck + 1 - (foot + 1), from: 0.3 - (deck - foot) / 24 };
   const stairwell = (x, z) => Math.hypot(x, z) > 7.5 && Math.hypot(x, z) < 9.5 && inArc(x, z, 0.18, 0.12);
@@ -149,7 +163,7 @@ export function draw({ deck = 14, foot = 3 } = {}) {
       if (k < 5) plan.fill([7 * s, Y(9 + k), -(4 - k)], [8 * s, Y(9 + k), 4 - k], '#shaft');
     }
     // a window in the gable, set back in the wall, to light the hall
-    plan.fill([7 * s, Y(10), 0], [7 * s, Y(11), 0], '#glass');
+    plan.fill([7 * s, Y(10), 0], [7 * s, Y(11), 0], '#stained');
     plan.fill([8 * s, Y(10), 0], [8 * s, Y(11), 0], AIR);
     // the road's parapets end in a lamp post against the portal
     for (const z of [-4, 4]) {
@@ -243,6 +257,9 @@ export function draw({ deck = 14, foot = 3 } = {}) {
       plan.fill([fx * r + fz * side, Y(M.watch + 2), fz * r + fx * side], [fx * r + fz * side, Y(M.watch + 3), fz * r + fx * side], '#glass');
     }
   }
+  // a lamp on a long chain down the middle of the well, so the stair is not climbed in the dark
+  plan.fill([0, Y(M.watch - 8), 0], [0, Y(M.watch - 1), 0], 'iron_chain[axis=y]');
+  plan.set(0, Y(M.watch - 9), 0, 'lantern[hanging=true]');
   // the ladder to the lamp room climbs a pier that stands against the north wall
   for (let dy = M.watch + 1; dy < M.gallery; dy++) {
     plan.set(0, Y(dy), -(r - 1), '#shaft');

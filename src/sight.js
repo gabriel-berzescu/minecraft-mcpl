@@ -137,7 +137,12 @@ export async function pictureDesign(bot, { design, options, turn, views, at, tim
       await sleep(250);
       scene = plan.overlay(gatherScene(bot, { radius: 192 }), place);
     } else {
-      scene = plan.overlay(gatherScene(bot, { ...orbit(plan, { from, elevation, fov: FOV, zoom, at: place }), radius: 192 }), place);
+      // A camera that stands back from a large design must also see that far, or it shows fog.
+      const camera = orbit(plan, { from, elevation, fov: FOV, zoom, at: place });
+      const b = plan.bounds();
+      const middle = [0, 1, 2].map((i) => place[i] + (b.min[i] + b.max[i] + 1) / 2);
+      const far = Math.hypot(...camera.eye.map((n, i) => n - middle[i])) + Math.hypot(...b.size) / 2;
+      scene = plan.overlay(gatherScene(bot, { ...camera, radius: Math.max(192, Math.ceil(far / 0.7)) }), place);
     }
     scene.time = { ...scene.time, timeOfDay };
     const shot = await lens.render(scene, { width: w, height: h, fov: FOV });

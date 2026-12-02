@@ -5,15 +5,22 @@
 // where two lanterns stand. The arches are cut to the half block and ringed with pale stone, each
 // with one amethyst keystone. A cornice of pale stairs carries the parapet.
 //
+// At each end the road comes down to the bank by a flight of stairs, or, with approach "towers",
+// ends in a bridgehead: a square tower with an open room at road level, a winding stair inside
+// down to a door at the foot, and a pointed roof.
+//
 // y = 0 is the lowest course of the piers, `foot` blocks under the water line. The stone is
 // drawn as roles and dressed at the end: dark where it stands in the sea, mossy just above it,
 // clean higher up.
 
-import { Blueprint } from '../src/blueprint.js';
-import { smoothArch, stairs, slab } from '../src/shapes.js';
+import { Blueprint, AIR } from '../src/blueprint.js';
+import { smoothArch, spiral, stairs, slab } from '../src/shapes.js';
+import { pointedRoof } from '../src/architecture.js';
 import { dress, blend, strata, patches, drift } from '../src/materials.js';
 
-export const about = 'A stone bridge of round arches on pointed piers, with pale arch rings, amethyst keystones, balconies over the piers and lanterns. Options: spans (4), span (15, odd), pier (5, odd), width (7, odd: the road between the parapets), foot (3: courses under water), approach ("both", "west", "east" or "none": the stairs down to the banks).';
+export const about = 'A stone bridge of round arches on pointed piers, with pale arch rings, amethyst keystones, balconies over the piers and lanterns. Options: spans (4), span (15, odd), pier (5, odd), width (7, odd: the road between the parapets), foot (3: courses under water), approach ("both", "west", "east" or "none": stairs down to the banks; "towers": a bridgehead tower at each end).';
+
+const HEAD = 9; // a bridgehead tower is this long, and as wide as the road and its parapets
 
 /** The numbers everything else is measured from. */
 export function layout({ spans = 4, span = 15, pier = 5, width = 7, foot = 3, approach = 'both', centre = 0 } = {}) {
@@ -24,14 +31,16 @@ export function layout({ spans = 4, span = 15, pier = 5, width = 7, foot = 3, ap
   const rise = S / 2;
   const spring = foot + 2; // the arches start two courses above the water
   const deck = spring + Math.ceil(rise) + 1; // the course one walks on
-  // The piers, west to east: { x: its west edge, w: its thickness }. With `centre`, the middle
-  // one is that wide and left empty, for whatever stands there to be built by someone else.
+  // The piers, west to east: { x: its west edge, w: its thickness, kind }. A 'pier' is drawn
+  // here. With `centre`, the middle one is that wide and left empty ('centre'), for whatever
+  // stands there to be built by someone else. With towers, the two end ones are 'head's.
   const piers = [];
   let x = 0;
   for (let i = 0; i <= count; i++) {
-    const big = centre > 0 && count % 2 === 0 && i === count / 2;
-    piers.push({ x, w: big ? centre : T, big });
-    x += (big ? centre : T) + S;
+    const kind = centre > 0 && count % 2 === 0 && i === count / 2 ? 'centre' : approach === 'towers' && (i === 0 || i === count) ? 'head' : 'pier';
+    const w = kind === 'centre' ? centre : kind === 'head' ? HEAD : T;
+    piers.push({ x, w, kind, end: i === 0 ? 'west' : i === count ? 'east' : null });
+    x += w + S;
   }
   return { S, T, D, foot, rise, spring, deck, piers, water: foot - 1, length: x - S, flight: deck - foot - 1, approach };
 }
@@ -57,7 +66,99 @@ export function palette({ water = 2, deck = 14 } = {}) {
     road: blend({ stone_bricks: 6, andesite: 3, cobblestone: 2, cracked_stone_bricks: 1 }, 17),
     curb: 'polished_andesite',
     lamp: 'lantern',
+    roof: 'deepslate_tiles',
+    dark: 'polished_deepslate',
+    glass: 'glass_pane',
+    floor: 'spruce_planks',
+    door: 'spruce_door',
   };
+}
+
+/**
+ * A bridgehead tower, drawn for the west end: x from 0 (the landward face) to 8 (the face the
+ * arch springs from), as wide as the road and its parapets. The east one is its mirror image.
+ */
+function head({ D, foot, spring, deck, water }) {
+  const p = new Blueprint('head');
+  const z0 = -1, z1 = D; // the rows of the two side walls
+  const last = HEAD - 1;
+  const top = deck + 6; // the ceiling over the room at road level
+  const mid = (D - 1) / 2;
+
+  // The walls, from the sea bed to the eaves.
+  for (let y = 0; y <= top; y++) {
+    for (let x = 0; x <= last; x++) for (let z = z0; z <= z1; z++) {
+      if (x === 0 || x === last || z === z0 || z === z1) p.set(x, y, z, y < spring ? '#pier' : '#wall');
+    }
+  }
+  // A skirt where it stands in the water, on the three sides the sea is on.
+  for (let x = 0; x <= last + 1; x++) for (let z = z0 - 1; z <= z1 + 1; z++) {
+    if (!(x === last + 1 || z === z0 - 1 || z === z1 + 1)) continue;
+    p.fill([x, 0, z], [x, water + 2, z], '#pier');
+    p.set(x, water + 3, z, stairs('#pier:stairs', z < z0 ? 'south' : z > z1 ? 'north' : 'west'));
+  }
+
+  // Floors: the foot of the stair, the room at road level, and its ceiling.
+  p.fill([1, foot, z0 + 1], [last - 1, foot, z1 - 1], '#road');
+  for (let x = 1; x < last; x++) for (let z = z0 + 1; z < z1; z++) {
+    if (x <= 3 && z <= z0 + 3) continue; // the stairwell
+    p.set(x, deck, z, x === 1 || x === last - 1 || z === z0 + 1 || z === z1 - 1 ? '#curb' : '#road');
+  }
+  p.fill([1, top, z0 + 1], [last - 1, top, z1 - 1], '#floor');
+  p.set(4, top - 1, mid, 'lantern[hanging=true]');
+  p.set(5, deck - 1, mid, 'lantern[hanging=true]'); // and one over the stair
+
+  // The stair: round a post in the corner, from the floor at the foot up to the road. It is
+  // turned so that it is entered from the room at the bottom and left toward the room at the top.
+  p.add(spiral(deck - foot, { slabBlock: '#vault:slab', post: '#post' }).turned(1).anchored(), [1, foot + 1, z0 + 1]);
+
+  // The door at the foot, on the landward side, a step up from the ground, between two lamp posts.
+  p.set(0, foot + 1, mid, '#door[facing=east,half=lower,hinge=left]');
+  p.set(0, foot + 2, mid, '#door[facing=east,half=upper,hinge=left]');
+  p.set(-1, foot, mid, stairs('#wall:stairs', 'east'));
+  for (const z of [mid - 1, mid + 1]) {
+    p.set(-1, foot, z, '#post');
+    p.set(-1, foot + 1, z, '#post:wall');
+    p.set(-1, foot + 2, z, '#lamp');
+  }
+  // Narrow windows up the stair.
+  for (const y of [foot + 5, foot + 9]) if (y + 1 < deck - 1) for (const z of [z0, z1]) p.fill([5, y, z], [5, y + 1, z], '#glass');
+
+  // The room at road level: an arch on every side. The one toward the bridge is the way in;
+  // the other three are open to the view over a low wall.
+  const arch = (open) => smoothArch(5, 2.5, { height: 4, fill: '#wall', ring: '#ring', ringStairs: '#ring:stairs', ringSlab: '#ring:slab', open });
+  for (const z of [z0, z1]) {
+    p.add(arch(AIR), [2, deck + 3, z]);
+    p.fill([2, deck + 2, z], [6, deck + 2, z], AIR);
+    p.fill([2, deck + 1, z], [6, deck + 1, z], '#parapet:wall');
+  }
+  for (const x of [0, last]) {
+    p.add(arch(AIR).turned(1), [x, deck + 3, mid - 2]);
+    p.fill([x, deck + 1, mid - 2], [x, deck + 2, mid + 2], AIR);
+    if (x === 0) p.fill([x, deck + 1, mid - 2], [x, deck + 1, mid + 2], '#parapet:wall');
+    p.set(x === 0 ? -1 : last + 1, deck + 6, mid, '#key');
+    p.set(x, deck + 6, mid, '#key');
+  }
+
+  // A string course round the tower at the level of the road: the bridge's cornice carried on.
+  for (let x = -1; x <= last; x++) for (let z = z0 - 1; z <= z1 + 1; z++) {
+    if (x >= 0 && z >= z0 && z <= z1) continue;
+    p.set(x, deck, z, stairs('#cornice:stairs', x < 0 ? 'east' : z < z0 ? 'south' : 'north', { top: true }));
+  }
+
+  // A cornice, and a pointed roof with a lantern at its tip.
+  for (let x = -1; x <= last + 1; x++) for (let z = z0 - 1; z <= z1 + 1; z++) {
+    if (x >= 0 && x <= last && z >= z0 && z <= z1) continue;
+    if (x === last + 1 && z === mid) continue; // the keystone stands there
+    if (x === -1 && z === mid) continue;
+    p.set(x, top, z, stairs('#cornice:stairs', x < 0 ? 'east' : x > last ? 'west' : z < z0 ? 'south' : 'north', { top: true }));
+  }
+  const roof = pointedRoof({ width: HEAD, depth: z1 - z0 + 1, stairsBlock: '#roof:stairs', block: '#roof', overhang: 1 });
+  p.add(roof, [0, top + 2, z0]);
+  const tip = top + 2 + roof.bounds().max[1];
+  p.set(4, tip + 1, mid, '#dark:wall');
+  p.set(4, tip + 2, mid, '#lamp');
+  return p;
 }
 
 /** The bridge in roles, not yet dressed, so that something larger can build it into itself. */
@@ -72,8 +173,8 @@ export function draw(options = {}) {
   ];
 
   // --- piers ---
-  for (const { x: px, big } of piers) {
-    if (big) continue;
+  for (const { x: px, kind } of piers) {
+    if (kind !== 'pier') continue;
     plan.fill([px, 0, 0], [px + T - 1, spring - 1, D - 1], '#pier');
     plan.fill([px, spring, 0], [px + T - 1, deck - 1, D - 1], '#wall');
     for (const side of sides) {
@@ -90,6 +191,13 @@ export function draw(options = {}) {
         for (let x = a; x < a + w; x++) plan.set(x, top + 1, side.z(k), stairs('#pier:stairs', side.toward));
       }
     }
+  }
+
+  // --- bridgeheads ---
+  for (const { x: px, w, kind, end } of piers) {
+    if (kind !== 'head') continue;
+    const tower = head(L);
+    plan.add(end === 'west' ? tower : tower.mirrored('x').moved(w - 1, 0, 0), [px, 0, 0]);
   }
 
   // --- arches ---
@@ -112,7 +220,7 @@ export function draw(options = {}) {
   // --- the road, the cornice, the parapet ---
   for (let x = 0; x < length; x++) {
     const over = piers.find((p) => x >= p.x && x < p.x + p.w);
-    if (over?.big) continue;
+    if (over && over.kind !== 'pier') continue;
     for (let z = 0; z < D; z++) plan.set(x, deck, z, z === 0 || z === D - 1 ? '#curb' : '#road');
     const px = over?.x;
     const middle = piers.some((p) => x === p.x + p.w + (S - 1) / 2);
@@ -171,17 +279,21 @@ export default function bridge(options = {}) {
 
 /** For pictures: the water it crosses, and a bank at each end. */
 export function stage(options = {}) {
-  const { D, foot, water, length, flight } = layout(options);
+  const { D, foot, water, length, flight, approach } = layout(options);
   const set = new Blueprint('stage');
   const reach = 30, beside = 34;
+  // With stairs the banks begin where the flights come down; with towers, under the towers.
+  const inset = approach === 'towers' ? -6 : flight - 2;
   for (let z = -beside; z <= D - 1 + beside; z++) {
-    const wobble = Math.round((drift(0, 0, z, 9, 3) - 0.5) * 8);
-    const west = -flight + 2 + wobble, east = length - 1 + flight - 2 - Math.round((drift(40, 0, z, 9, 4) - 0.5) * 8);
+    const west = -inset + Math.round((drift(0, 0, z, 9, 3) - 0.5) * 8);
+    const east = length - 1 + inset - Math.round((drift(40, 0, z, 9, 4) - 0.5) * 8);
     for (let x = -flight - reach; x <= length - 1 + flight + reach; x++) {
       const inland = Math.max(west - x, x - east); // > 0 on land
       if (inland <= 0) {
-        set.set(x, -1, z, 'sand');
-        for (let y = 0; y <= water; y++) set.set(x, y, z, 'water');
+        // the sea bed falls away from the banks
+        const bed = Math.max(-1, water - 1 - Math.floor(-inland / 3));
+        for (let y = -1; y <= bed; y++) set.set(x, y, z, y === bed ? 'sand' : 'stone');
+        for (let y = bed + 1; y <= water; y++) set.set(x, y, z, 'water');
       } else {
         const top = inland <= 2 ? water : foot; // a strip of beach at the water's level, then the bank
         for (let y = -1; y < top; y++) set.set(x, y, z, inland <= 4 ? 'sand' : 'dirt');

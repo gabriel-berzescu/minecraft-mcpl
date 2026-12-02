@@ -4,6 +4,7 @@ import { Blueprint, AIR, stateIdOf, parseBlock } from '../src/blueprint.js';
 import { chance, drift, blend, strata, patches, shapeOf, dress } from '../src/materials.js';
 import { stairs, slab, smoothArch, archCurve, helix, helixAngle, inArc, towardCentre, annulus, centred } from '../src/shapes.js';
 import { loadDesign } from '../src/designs.js';
+import { pointedRoof } from '../src/architecture.js';
 
 test('chance is steady: the same cell always gets the same number, and the numbers spread evenly', () => {
   assert.equal(chance(3, 70, -12, 5), chance(3, 70, -12, 5));
@@ -114,16 +115,35 @@ test('a helix climbs half a block at a time round its centre, and says where it 
   assert.deepEqual(centred(annulus(5, 3, 'x'), 5).filter(([dx, dz]) => dx === 0 && dz === 0), [], 'the middle of an annulus is empty');
 });
 
-test('the Crossing: a lighthouse in the middle of a bridge, every part where it should be', async () => {
+test('a pointed roof grows steeper toward its tip and ends in one block', () => {
+  const roof = pointedRoof({ width: 9, depth: 9, stairsBlock: 'deepslate_tile_stairs', block: 'deepslate_tiles' });
+  const b = roof.bounds();
+  assert.deepEqual([b.min[0], b.min[1], b.min[2]], [-1, -1, -1], 'the eaves hang one out and one down');
+  assert.deepEqual([b.size[0], b.size[2]], [11, 11]);
+  assert.ok(b.size[1] > 6, 'taller than a hip roof over the same square, which is 6');
+  const top = [...roof].filter(([, y]) => y === b.max[1]);
+  assert.deepEqual(top.map(([x, , z, spec]) => [x, z, spec]), [[4, 4, 'deepslate_tiles']]);
+  assert.equal(roof.get(-1, -1, 3), 'deepslate_tile_stairs[facing=east,half=bottom]', 'the west eave climbs east');
+  // every ring is closed: no cell of the footprint is open to the sky
+  for (let x = 0; x < 9; x++) for (let z = 0; z < 9; z++) assert.ok([...roof].some(([rx, , rz]) => rx === x && rz === z), `${x} ${z} is covered`);
+});
+
+test('the Crossing: a lighthouse between two arches, a tower on each shore, every part where it should be', async () => {
   const { plan, stage } = await loadDesign('crossing');
   for (const [, , , spec] of plan) if (spec !== AIR) stateIdOf(spec);
   const b = plan.bounds();
-  assert.ok(b.size[0] > 100 && b.size[1] > 60, 'long and tall');
+  assert.ok(b.size[0] > 80 && b.size[1] > 70, 'long and tall');
   const names = plan.blocks();
   assert.equal(names.beacon, 1);
   assert.equal(names.iron_block, 9, 'the beacon stands on its nine blocks');
   assert.ok(names.amethyst_block > 100 && names.calcite > 500 && names.lantern > 40);
   assert.equal(names.orange_bed, 2, 'the keeper has a bed (two halves)');
+  assert.equal(names.spruce_door, 8, 'four doors: one at the foot of each bridgehead, two in the passage');
+  // the two bridgeheads are mirror images: as many blocks of every kind west of the middle as east of it
+  const mid = (b.min[0] + b.max[0]) / 2;
+  const ends = { west: 0, east: 0 };
+  for (const [x, , , spec] of plan) if (spec.startsWith('deepslate_tile') && Math.abs(x - mid) > 30) ends[x < mid ? 'west' : 'east']++;
+  assert.ok(ends.west > 100 && ends.west === ends.east, `the two pointed roofs match (${ends.west}, ${ends.east})`);
   assert.ok(![...plan].some(([, , , spec]) => spec.startsWith('#')), 'no role is left undressed');
   // the beam's way out: nothing but glass above the beacon
   const [bx, by, bz] = [...plan].find(([, , , spec]) => spec === 'beacon');

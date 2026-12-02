@@ -226,6 +226,30 @@ export function gableRoof({ width, depth, stairsBlock, slabBlock, gable, overhan
 }
 
 /**
+ * A pointed roof over a rectangle that grows steeper as it rises: like a hip roof, ring inside
+ * ring, but a ring may stand on whole courses of `block` before its sloping course of stairs.
+ * `courses(k)` says how many, for the k-th ring counted from the eaves (0); the default is flat
+ * at the eaves and steeper toward the tip. It ends in a block. Run it through `settle`.
+ * @param o { width, depth, stairsBlock, block, overhang = 1, courses }
+ */
+export function pointedRoof({ width, depth, stairsBlock, block, overhang = 1, courses = (k) => (k < 2 ? 0 : k < 4 ? 1 : 2) }) {
+  const out = new Blueprint('pointed roof');
+  let y = -overhang;
+  for (let k = 0; ; k++) {
+    const x1 = -overhang + k, x2 = width - 1 + overhang - k;
+    const z1 = -overhang + k, z2 = depth - 1 + overhang - k;
+    if (x1 > x2 || z1 > z2) break;
+    const last = x1 === x2 || z1 === z2;
+    const ring = (fn) => { for (let x = x1; x <= x2; x++) for (let z = z1; z <= z2; z++) if (x === x1 || x === x2 || z === z1 || z === z2) fn(x, z); };
+    for (let i = k === 0 ? 0 : courses(k); i > 0; i--, y++) ring((x, z) => out.set(x, y, z, block));
+    if (last) { ring((x, z) => out.set(x, y, z, block)); break; }
+    ring((x, z) => out.set(x, y, z, stairs(stairsBlock, z === z1 ? 'south' : z === z2 ? 'north' : x === x1 ? 'east' : 'west')));
+    y++;
+  }
+  return out;
+}
+
+/**
  * A hip roof: stairs sloping in from all four sides, ring inside ring, capped with slabs where
  * the rings run out. Run it through `settle` so the corners turn.
  * @param o { width, depth, stairsBlock, slabBlock, overhang = 1 }
