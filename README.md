@@ -253,12 +253,80 @@ on where the first stopped.
 ```
 
 Not placed by hand yet: water, lava, fire, farmland, paths, potted plants.
-Signs get no writing. Everything a design needs has to fit one inventory.
+Signs get no writing. On foot, everything a design needs has to fit one
+inventory.
 
 The first pictures paid for themselves at once: a gap in the lighthouse's
 shoulder, where the tower narrows, and a railing that did not join on the
 diagonals were both seen in a picture and fixed in the design, with no block
 laid.
+
+A design can also be asked whether hands could lay it at all
+(`node scripts/design.js crossing --standing`): `src/standing.js` grows the
+plan from the ground by the hands' own rules for how each block is placed,
+and reports every block that would never have a neighbour to be placed
+against. And it can be looked at by night (`--time 18000`), with the light
+worked out as the game spreads it, to see what the lanterns do.
+
+## Wings
+
+Hands and feet are for a house. A lighthouse eighty blocks high standing in
+the sea is another matter, and for that there are wings (`src/wings.js`): in
+creative mode `build_design` flies. In survival nothing changes. Wings were
+written by a helper Claude and are used by the test player only.
+
+- **Flight.** For the length of the job the body's own physics is off and the
+  body says where it is, five blocks at a time. The server asks of a creative
+  player only that each place it arrives at is free, not what lies between
+  two places, so a room that the finished walls have closed can still be
+  worked in: one step takes the body through the wall.
+- **Reach, not sight.** The server lets a creative player click any block
+  whose nearest point is within 6 of the eyes, seen or not. So the body
+  hovers one block above the layer it is laying, over one 7x7 tile after
+  another, and clicks every cell of the tile from there. Bottom layer first.
+- **Every block as written.** Which neighbour is clicked, where on its face
+  and where the head looks is the walking hands' knowledge, used unchanged.
+  Where the look decides the block, the look is sent in the same breath as
+  the click; plain blocks need none.
+- **Items** come out of the creative inventory into the hotbar as they are
+  needed (the hotbar is overwritten). Nothing is carried, and a plan may be
+  any size.
+- **Waiting.** A cell with no neighbour to click yet waits: a lantern for its
+  ceiling, a chain for the link above it. What is still waiting when the top
+  is laid is done then. When nothing else is left, a cell that may have one
+  gets a temporary block, taken away again at once. Doors go in last;
+  shutters, gates and doors written open are clicked open.
+- **In the sea** a block takes the water's place; water is never dug. Kelp is
+  broken first, since the game will not place into it. A cell that is buried
+  (natural ground there, and natural ground over it) is left and counted as
+  "in the ground": a pier can be drawn down to the deepest part of the sea
+  bed and is not dug into the shore where the bed is higher. The top block of
+  natural ground is replaced only with `replace`. Cells the plan leaves out
+  are never touched. A fish in a cell is waited for, a few seconds; a cell it
+  will not leave is reported with its name.
+- **What it breaks:** natural ground and wild plants with `replace`, kelp,
+  its own temporary blocks, and blocks this same run placed that came out
+  wrong. Nothing else.
+- **The account** is the walking hands' account, with "in the ground" added,
+  and at the end every cell is read back against the settled plan. A second
+  call carries on where the first stopped. While it runs, `status` and `wait`
+  say how far it is.
+
+With the test player, from a shell:
+
+    $env:MINECRAFT_MCPL_CONFIG = "local-server\testbot.config.json"
+    node scripts/fly-build.js crossing --at "x y z" --options '{"foot":10}' --turn 1 --replace
+
+It joins, puts the test player into creative mode by the console, flies the
+design, prints the account, puts the player back into the mode it found, and
+leaves. It runs with the test player's config and no other: a body that lives
+in the world with other people builds with its hands.
+
+Measured on Paper 1.21.11 on a laptop: a box of plain blocks at 26 blocks a
+second; the Crossing, 12,307 blocks in a lake, in 9 minutes 21 seconds with
+no cell failed and every cell read back as planned. The first try in a real
+sea twenty blocks deep taught one more thing: the body's reflex to swim up
+when its air runs low has to stand down in creative mode, where nobody drowns.
 
 ## Running it
 
@@ -364,6 +432,19 @@ Use it only on a server that is yours.
 8. **Riding.** mineflayer does not clear an entity's `vehicle` when it steps
    out, so everybody who ever sat in a boat still "rides" it. The scene
    believes it only when the two are in the same place.
+9. **Creative inventory.** `bot.creative.setInventorySlot` waits 400 ms for a
+   refusal that never comes, and called without the wait it never frees the
+   slot again. Wings writes `set_creative_slot` itself.
+10. **Creative flight.** `bot.creative.flyTo` leaves the physics on. Against a
+    block it pushes for ever while the server sets it back; under water the
+    body floats up and away. Wings switches the physics off and moves the
+    body itself.
+11. **Clicks.** Paper takes nine use-item clicks in 300 ms and drops the rest
+    without a word (`spam-limiter.incoming-packet-threshold`). Wings sends
+    nine and waits out the window.
+12. **A swallowed move.** After the server has put a player somewhere (on
+    joining, by a command, or back where it was), CraftBukkit drops one of
+    the next moves or turns whole. Wings offers it a turn to swallow.
 
 ## What is not there yet
 

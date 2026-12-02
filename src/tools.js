@@ -6,6 +6,7 @@ import { describe, inventoryText, vitals, xyz, sketch } from './look.js';
 import { formatEvents } from './events.js';
 import { goals, Vec3 } from './body.js';
 import { makeBuildTool, buildBlueprint } from './build.js';
+import { flyBlueprint } from './wings.js';
 import { takePicture, pictureDesign } from './sight.js';
 import { designNames, loadDesign } from './designs.js';
 
@@ -32,7 +33,8 @@ export function buildTools({ body, events, getFace, config }) {
   function where() {
     const bot = body.bot;
     if (!body.inWorld) return 'Not in the world.';
-    const job = body.job ? ` Doing: ${body.job.label}.` : '';
+    // (A long job may say how far it is: job.progress, a few words.)
+    const job = body.job ? ` Doing: ${body.job.label}${body.job.progress ? ` (${body.job.progress})` : ''}.` : '';
     return `At ${xyz(bot.entity.position)}. ${vitals(bot)}.${job}`;
   }
 
@@ -116,7 +118,7 @@ export function buildTools({ body, events, getFace, config }) {
     },
     {
       name: 'build_design',
-      description: 'Build one of my designs in the world, from its blueprint, every block with its orientation: stairs, slabs, logs, doors, shutters, torches. The rules are those of build: I need exactly the materials (design tells them; with any lacking, nothing is placed), nothing in the way is broken except natural terrain with replace, I climb my own scaffolding and take it down, and at the end every cell is read back against the plan. Look at it first with design and the same name, options, turn and at. A big build goes on in the background; calling again after an interruption carries on where it stopped.',
+      description: 'Build one of my designs in the world, from its blueprint, every block with its orientation: stairs, slabs, logs, doors, shutters, torches. The rules are those of build: I need exactly the materials (design tells them; with any lacking, nothing is placed), nothing in the way is broken except natural terrain with replace, I climb my own scaffolding and take it down, and at the end every cell is read back against the plan. In creative mode I fly instead: hovering over each layer, with blocks out of the creative inventory, in water too (a block takes the water\'s place, and cells buried in natural ground are left and counted). Look at it first with design and the same name, options, turn and at. A big build goes on in the background; calling again after an interruption carries on where it stopped.',
       inputSchema: obj({
         name: str('The design, for example cottage.'),
         at: str('"x y z": where its lowest north-west corner goes. Its y = 0 layer is the floor or footing, so this is usually ground level.'),
@@ -130,9 +132,11 @@ export function buildTools({ body, events, getFace, config }) {
         const place = String(a.at ?? '').trim().split(/[\s,]+/).map(Number);
         if (!(place.length === 3 && place.every(Number.isFinite))) throw new Error('at is "x y z".');
         const { name, plan } = await loadDesign(a.name, a.options, { turn: a.turn });
-        if (a.dry_run) return (await buildBlueprint(body, null, plan, place, { replace: !!a.replace, dry_run: true })).text;
+        // A creative player builds on the wing; anyone else on foot.
+        const build = body.bot.game?.gameMode === 'creative' ? flyBlueprint : buildBlueprint;
+        if (a.dry_run) return (await build(body, null, plan, place, { replace: !!a.replace, dry_run: true })).text;
         const job = body.startJob(`build the ${name} at ${place.join(' ')}`, async (j) => {
-          const r = await buildBlueprint(body, j, plan, place, { replace: !!a.replace });
+          const r = await build(body, j, plan, place, { replace: !!a.replace });
           if (!r.ok) throw new Error(r.text);
           return r.text;
         }, { kind: 'hands' });

@@ -529,7 +529,10 @@ export class Body {
     const head = bot.blockAt(bot.entity.position.offset(0, 1.62, 0), false);
     const under = head?.name === 'water';
     if (this.surfacing && (!under || air >= 18)) this.surfacing = false;
-    if (under && air <= 12 && !this.surfacing) {
+    // A creative player cannot drown, though the air it is told about still runs down: laying
+    // the foot of a pier twenty blocks under the sea is no reason to drop the pier.
+    const drowning = bot.game?.gameMode !== 'creative';
+    if (under && air <= 12 && !this.surfacing && drowning) {
       this.surfacing = true;
       if (now - (this.lastAirEvent ?? 0) > 20_000) {
         this.lastAirEvent = now;
@@ -572,6 +575,8 @@ export class Body {
   // hands is dropped, and the mind is told.
   #defend(bot, now) {
     if (this.config.defend === false || this.fleeing) return;
+    // In creative mode nothing can hurt me, and a drowned swimming past a pier is no reason to drop the pier.
+    if (bot.game?.gameMode === 'creative') return;
     const near = this.#hostilesWithin(bot, 8);
     if (!near.length) return;
     const weapon = this.#weapon(bot);

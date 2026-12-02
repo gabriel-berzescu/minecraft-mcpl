@@ -50,12 +50,12 @@ const PILLAR_SPAN = 3.7; // how far sideways one pillar serves
 const MAX_PILLAR = 24;
 const SIDES = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 const SIX = [[0, -1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, 1, 0]]; // below first, above last
-const INTERACTIVE = /chest$|^barrel$|shulker_box$|furnace$|^smoker$|_table$|^crafter$|anvil$|_door$|_gate$|_button$|^lever$|_bed$|^hopper$|^dropper$|^dispenser$|^loom$|^stonecutter$|^grindstone$|^lectern$|^beacon$|_sign$|^note_block$|^repeater$|^comparator$|^bell$|trapdoor$|^flower_pot$|^brewing_stand$|^daylight_detector$|^jukebox$|^cake$/;
-const AIRLIKE = /^(air|cave_air|void_air)$/;
+export const INTERACTIVE = /chest$|^barrel$|shulker_box$|furnace$|^smoker$|_table$|^crafter$|anvil$|_door$|_gate$|_button$|^lever$|_bed$|^hopper$|^dropper$|^dispenser$|^loom$|^stonecutter$|^grindstone$|^lectern$|^beacon$|_sign$|^note_block$|^repeater$|^comparator$|^bell$|trapdoor$|^flower_pot$|^brewing_stand$|^daylight_detector$|^jukebox$|^cake$/;
+export const AIRLIKE = /^(air|cave_air|void_air)$/;
 // Wild plants count as terrain too: a meadow is not somebody's garden, and
 // without this every flower under a floor would be "occupied".
 const WILD = /^(dandelion|poppy|blue_orchid|allium|azure_bluet|oxeye_daisy|cornflower|lily_of_the_valley|sunflower|lilac|rose_bush|peony|bush|firefly_bush|leaf_litter|wildflowers|pink_petals|short_dry_grass|tall_dry_grass|brown_mushroom|red_mushroom|sweet_berry_bush)$|_tulip$/;
-const natural = (name) => NATURAL.test(name) || WILD.test(name);
+export const natural = (name) => NATURAL.test(name) || WILD.test(name);
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const key = (x, y, z) => `${x},${y},${z}`;
@@ -205,7 +205,7 @@ const ABOVE = SIX[5];
 const IGNORED = new Set(['waterlogged', 'powered', 'open', 'occupied', 'lit', 'distance', 'persistent', 'triggered', 'enabled', 'extended',
   'locked', 'attached', 'disarmed', 'signal_fire', 'has_book', 'has_record', 'snowy', 'power', 'age', 'stage', 'moisture', 'in_wall',
   'unstable', 'eye', 'bottom', 'drag', 'tilt', 'honey_level', 'charges', 'bloom', 'can_summon', 'shrieking', 'sculk_sensor_phase']);
-const OPENED_BY_HAND = /^(?!iron_).*(trapdoor|_fence_gate|_door)$/; // a click opens them; the iron ones want redstone
+export const OPENED_BY_HAND = /^(?!iron_).*(trapdoor|_fence_gate|_door)$/; // a click opens them; the iron ones want redstone
 const NOT_BY_HAND =/^(water|lava|fire|soul_fire|powder_snow|farmland|dirt_path|nether_portal|end_portal|end_gateway|bubble_column|piston_head|moving_piston|frosted_ice)$|^potted_|_cauldron$/;
 const ON_WALL = /wall_torch$|^ladder$|_wall_sign$|_wall_banner$|_wall_head$|_wall_skull$|_wall_fan$|^tripwire_hook$/;
 const ON_FLOOR = /_carpet$|_pressure_plate$|^snow$|candle$|^flower_pot$|^repeater$|^comparator$|^cake$|rail$/;
@@ -932,27 +932,78 @@ class World {
 }
 
 /** The same question asked of the world as it is this instant, for the moment of placing. */
-function liveSupport(bot, x, y, z) {
+export function liveSupport(bot, x, y, z) {
   const b = bot.blockAt(new Vec3(x, y, z), false);
   return b && b.boundingBox === 'block' && !REPLACEABLE.test(b.name) ? describeState(b.stateId, bot.version) : null;
 }
 
+/** Any block at a place that is more than air, as { name, props, full }. */
+export function besideAt(bot, x, y, z) {
+  const b = bot.blockAt(new Vec3(x, y, z), false);
+  return b && !REPLACEABLE.test(b.name) ? describeState(b.stateId, bot.version) : null;
+}
+
 /** The block as the game writes it, without the properties that say nothing about how it was placed. */
-function written(block, version) {
+export function written(block, version) {
   const d = describeState(block.stateId, version);
   if (!d) return block.name;
   return writeBlock(d.name, Object.fromEntries(Object.entries(d.props).filter(([k]) => !IGNORED.has(k))));
 }
 
 /** The cell holds what the plan wants, as far as placing decides it. */
-function cellRight(block, cell, version) {
+export function cellRight(block, cell, version) {
   if (!block) return false;
   if (cell.air) return AIRLIKE.test(block.name);
   if (!cell.how) return isRight(block.name, cell.item);
   return sameAsPlaced(describeState(block.stateId, version), cell.how);
 }
 
-const extrasOf = (cell) => (cell.how?.extra ?? []).map(([dx, dy, dz]) => ({ x: cell.x + dx, y: cell.y + dy, z: cell.z + dz }));
+export const extrasOf = (cell) => (cell.how?.extra ?? []).map(([dx, dy, dz]) => ({ x: cell.x + dx, y: cell.y + dy, z: cell.z + dz }));
+
+/**
+ * The way to place a cell now, as the world is this instant: { way },
+ * { way: null } when no neighbour serves yet, or { blocked: why } when
+ * waiting will not help.
+ */
+export function wayFor(bot, cell) {
+  const how = cell.how;
+  if (how?.kind === 'door') {
+    // (Whoever places it has evened the neighbours out where that could be done; this is the last look before the click.)
+    const forced = forcedHinge(how.name, how.props.facing, (dx, dy, dz) => besideAt(bot, cell.x + dx, cell.y + dy, cell.z + dz));
+    if (forced && forced !== how.props.hinge) return { blocked: `the blocks beside it put its hinge on the ${forced}, and the plan has it on the ${how.props.hinge}` };
+  }
+  let first = null;
+  for (const w of openWays(cell, (x, y, z) => liveSupport(bot, x, y, z))) {
+    // A neighbour that opens when clicked is the second choice: it takes a sneak.
+    const b = bot.blockAt(new Vec3(cell.x + w.ref[0], cell.y + w.ref[1], cell.z + w.ref[2]), false);
+    if (!INTERACTIVE.test(b.name)) return { way: w };
+    first ??= w;
+  }
+  return { way: first };
+}
+
+/** Why a cell has no way of being placed, in words that fit its kind. */
+export function lacks(cell) {
+  const kind = cell.how?.kind;
+  if (kind === 'on_wall' || (kind === 'face' && cell.how.props.face === 'wall')) return 'the block it hangs on is not there';
+  if (kind === 'lantern' && cell.how.props.hanging === 'true') return 'nothing above it to hang from';
+  if (cell.how && cell.how.ways.length === 1 && cell.how.ways[0].ref[1] < 0) return 'nothing under it to stand on';
+  if (cell.how && cell.how.kind !== 'plain') return `no neighbour to place it against that gives ${cell.spec}`;
+  return 'nothing to place it against';
+}
+
+/** Who stands in a cell so that no block can appear there (a name or a kind of creature), or null. */
+export function occupantOf(bot, cell) {
+  for (const e of Object.values(bot.entities)) {
+    if (e === bot.entity || !e.position || e.name === 'item' || e.type === 'orb') continue;
+    const w = (e.width ?? 0.6) / 2;
+    const p = e.position;
+    if (p.x + w > cell.x && p.x - w < cell.x + 1 && p.z + w > cell.z && p.z - w < cell.z + 1 && p.y + (e.height ?? 1.8) > cell.y && p.y < cell.y + 1) {
+      return e.username ?? e.name ?? 'creature';
+    }
+  }
+  return null;
+}
 
 /** Stand anywhere in a set of spots; the pathfinder picks the one it reaches first. */
 class SpotGoal {
@@ -1322,32 +1373,10 @@ class Builder {
    * The way to place a cell now: { way }, { way: null } when no neighbour
    * serves yet, or { blocked: why } when waiting will not help.
    */
-  wayFor(cell) {
-    const how = cell.how;
-    if (how?.kind === 'door') {
-      // (attempt has evened the neighbours out where it could; this is the last look before the click.)
-      const forced = forcedHinge(how.name, how.props.facing, (dx, dy, dz) => this.beside(cell.x + dx, cell.y + dy, cell.z + dz));
-      if (forced && forced !== how.props.hinge) return { blocked: `the blocks beside it put its hinge on the ${forced}, and the plan has it on the ${how.props.hinge}` };
-    }
-    let first = null;
-    for (const w of openWays(cell, (x, y, z) => this.live(x, y, z))) {
-      // A neighbour that opens when clicked is the second choice: it takes a sneak.
-      const b = this.bot.blockAt(new Vec3(cell.x + w.ref[0], cell.y + w.ref[1], cell.z + w.ref[2]), false);
-      if (!INTERACTIVE.test(b.name)) return { way: w };
-      first ??= w;
-    }
-    return { way: first };
-  }
+  wayFor(cell) { return wayFor(this.bot, cell); }
 
   /** Why a cell has no way of being placed, in words that fit its kind. */
-  lacks(cell) {
-    const kind = cell.how?.kind;
-    if (kind === 'on_wall' || (kind === 'face' && cell.how.props.face === 'wall')) return 'the block it hangs on is not there';
-    if (kind === 'lantern' && cell.how.props.hanging === 'true') return 'nothing above it to hang from';
-    if (cell.how && cell.how.ways.length === 1 && cell.how.ways[0].ref[1] < 0) return 'nothing under it to stand on';
-    if (cell.how && cell.how.kind !== 'plain') return `no neighbour to place it against that gives ${cell.spec}`;
-    return 'nothing to place it against';
-  }
+  lacks(cell) { return lacks(cell); }
 
   /** Turn the head and let the server know before the click that depends on it. */
   async turn(yaw, pitch) {
@@ -1437,17 +1466,7 @@ class Builder {
     return b && !gone.test(b.name) ? `I could not dig out the ${label ?? b.name}` : null;
   }
 
-  occupant(cell) {
-    for (const e of Object.values(this.bot.entities)) {
-      if (e === this.bot.entity || !e.position || e.name === 'item' || e.type === 'orb') continue;
-      const w = (e.width ?? 0.6) / 2;
-      const p = e.position;
-      if (p.x + w > cell.x && p.x - w < cell.x + 1 && p.z + w > cell.z && p.z - w < cell.z + 1 && p.y + (e.height ?? 1.8) > cell.y && p.y < cell.y + 1) {
-        return e.username ?? e.name ?? 'creature';
-      }
-    }
-    return null;
-  }
+  occupant(cell) { return occupantOf(this.bot, cell); }
 
   /**
    * Fill one cell. Returns { done: 'placed' | 'right' }, { fail: reason } for
@@ -1481,10 +1500,7 @@ class Builder {
   }
 
   /** Any block at a place that is more than air, as { name, props, full }. */
-  beside(x, y, z) {
-    const b = this.bot.blockAt(new Vec3(x, y, z), false);
-    return b && !REPLACEABLE.test(b.name) ? describeState(b.stateId, this.bot.version) : null;
-  }
+  beside(x, y, z) { return besideAt(this.bot, x, y, z); }
 
   /** One temporary block of scaffolding at a place, against anything but the cell it serves. True when it stands. */
   async setProp(prop, cell) {
@@ -2051,7 +2067,7 @@ export function checkBlueprint(body, plan, at = [0, 0, 0]) {
 }
 
 /** The check in words: the count, then what differs, the cells this build already reported as failed left out. */
-function checkText(check, failed, cells) {
+export function checkText(check, failed, cells) {
   const told = new Set(failed.map((f) => key(f.x, f.y, f.z)));
   // The upper half of a door that failed is the same failure, not a second one.
   for (const c of cells) if (told.has(key(c.x, c.y, c.z))) for (const e of extrasOf(c)) told.add(key(e.x, e.y, e.z));
