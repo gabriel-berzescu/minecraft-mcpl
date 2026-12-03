@@ -99,6 +99,10 @@ export function draw({ deck = 14, foot = 3 } = {}) {
     plan.fill([x, foot - 2, z], [x, foot - 1, z], '#pier');
     plan.set(x, foot, z, '#road');
   }
+  // A landing stone by each mooring post, level with the water. The quay stands a block above
+  // the sea, which neither a swimmer nor someone stepping out of a boat can climb: they need a
+  // stone whose top is at the water line, and from it the quay is one step up.
+  if (water >= 0) for (const sx of [1, -1]) for (const sz of [1, -1]) plan.set(5 * sx, water, 5 * sz, 'cobbled_deepslate');
   for (const [x, z] of [[6, 3], [4, 6], [-4, 6], [-6, 3], [-6, -3], [-4, -6], [4, -6], [6, -3]]) {
     plan.fill([x, 0, z], [x, foot, z], '#pier');
     plan.fill([x, foot + 1, z], [x, deck - 2, z], '#post');
@@ -142,7 +146,10 @@ export function draw({ deck = 14, foot = 3 } = {}) {
   for (const [x, z] of centred(annulus(DB + 2, DB, 'x'), DB + 2)) {
     if (!road(x, z)) plan.set(x, deck, z, stairs('#cornice:stairs', towardCentre(x, z), { top: true }));
   }
-  const rim = centred(ring(DB + 2, 'x', { joined: true }), DB + 2).filter(([x, z]) => !road(x, z));
+  // Where the rim meets the lamp posts of the portals, the inner corner of its curve would close
+  // the one cell that leads from the terrace to the road: that corner is left out. (Found on the
+  // first visit: the stair from the harbour came up onto a terrace with no way off it.)
+  const rim = centred(ring(DB + 2, 'x', { joined: true }), DB + 2).filter(([x, z]) => !road(x, z) && !(Math.abs(x) === 10 && Math.abs(z) === 5));
   for (const [x, z] of rim) plan.set(x, deck + 1, z, '#parapet:wall');
   // twelve lamp posts round the rim, none of them in the road
   for (let i = 0; i < 12; i++) {
@@ -277,6 +284,8 @@ export function draw({ deck = 14, foot = 3 } = {}) {
   // the watch room: a floor with the stair coming up through it, windows all round, a ladder to the gallery
   for (const [x, z] of centred(disc(M.upper - 2, 'x'), M.upper - 2)) {
     const onStair = Math.hypot(x, z) > 2.5 && inArc(x, z, arrival - 0.3, 0.3);
+    // the stair's own last step lies in this course: the opening must not wipe it out
+    if (onStair && plan.has(x, Y(M.watch), z)) continue;
     plan.set(x, Y(M.watch), z, onStair ? AIR : '#floor');
   }
   const r = (M.upper - 1) / 2;

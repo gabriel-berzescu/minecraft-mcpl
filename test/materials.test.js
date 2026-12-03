@@ -180,3 +180,37 @@ test('the Crossing: a lighthouse between two arches, a tower on each shore, ever
   assert.ok(stage && [...stage].some(([, , , spec]) => spec === 'water'), 'it is shown standing in water');
   assert.ok(![...plan].some(([, , , spec]) => spec === 'water'), 'and the water is not part of what is built');
 });
+
+test('a sea mark: one colour in its glass, its band and its bed, a beam that gets out, a landing feet can use', async () => {
+  const { plan, stage } = await loadDesign('seamark', { foot: 12, color: 'pink' });
+  for (const [, , , spec] of plan) if (spec !== AIR) stateIdOf(spec);
+  assert.ok(![...plan].some(([, , , spec]) => spec.startsWith('#')), 'no role is left undressed');
+  const names = plan.blocks();
+  assert.equal(names.beacon, 1);
+  assert.equal(names.iron_block, 9, 'the beacon stands on its nine blocks');
+  assert.equal(names.pink_bed, 2, 'a bed in the refuge (two halves)');
+  assert.equal(names.pink_terracotta, 12, 'one band in its colour');
+  assert.ok(names.pink_stained_glass_pane >= 24 && names.sea_lantern === 8 && names.amethyst_block === 12);
+  // the beam's way out: the mark's own glass, then the rod, nothing that stops light
+  const b = plan.bounds();
+  const [bx, by, bz] = [...plan].find(([, , , spec]) => spec === 'beacon');
+  for (let y = by + 1; y <= b.max[1]; y++) assert.match(plan.get(bx, y, bz) ?? '', /^(pink_stained_glass|lightning_rod)\b/, `above the beacon at ${y}`);
+  // The way in, from the east: a stone whose top is the water line (the water's own course is
+  // foot - 1), open above; the collar's step; a step cut into the drum; the door.
+  const water = 11, z = bz;
+  const landing = plan.get(bx + 5, water, z);
+  assert.ok(landing && !/stairs|slab|wall/.test(landing), `a whole stone at the water line: ${landing}`);
+  assert.equal(plan.get(bx + 5, water + 1, z), undefined, 'nothing over it');
+  assert.match(plan.get(bx + 4, water + 1, z), /_stairs\[facing=west/);
+  assert.match(plan.get(bx + 3, water + 2, z), /_stairs\[facing=west/);
+  assert.match(plan.get(bx + 2, water + 3, z), /^spruce_door\[.*half=lower/);
+  // the ladder runs from the refuge's floor to the watch cell's, and the cell above its top is open
+  const rungs = [...plan].filter(([, , , spec]) => spec.startsWith('ladder'));
+  assert.equal(rungs.length, 19);
+  assert.ok(rungs.every(([x, , rz]) => x === bx - 1 && rz === bz), 'one straight ladder');
+  const topRung = Math.max(...rungs.map(([, y]) => y));
+  assert.equal(plan.get(bx - 1, topRung + 1, bz), undefined, 'no hatch to open at the top');
+  assert.match(plan.get(bx, topRung, bz), /^spruce_planks/, 'and a floor to step onto beside it');
+  assert.equal(standing(plan).loose.length, 0, 'it can be laid by hand');
+  assert.ok(stage && [...stage].some(([, , , spec]) => spec === 'water'));
+});

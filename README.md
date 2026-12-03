@@ -216,6 +216,28 @@ drawn first for its own sake and then redrawn for the strait it is to stand
 in, once that strait had been looked at and measured: seventy blocks of
 water, deep in the middle, so two arches of 21 and a tower on each shore.
 
+`seamark` came the day the Crossing was first visited, when its visitors
+asked for towers along the way back, to steer by: a slender light tower that
+stands in open water, one of a line. Each has one colour, an option, that is
+in the glass of its lantern, the beam of its beacon, a band under its gallery
+and the bed in the refuge at its foot. Four of them now stand a hundred blocks
+apart between the house and the Crossing, their colours running from orange
+at the home end to the Crossing's own purple, so a boat always knows which way
+it is heading; every door faces the Crossing, which makes each tower a compass
+too.
+
+Pictures are not feet. On that first visit the Crossing was walked for the
+first time, and three things no picture had shown were found within the hour.
+The quay in the harbour stood one block above the sea, and neither a swimmer
+nor someone stepping out of a boat can climb that: a quay needs a stone whose
+top is at the water line. The terrace the harbour stair comes up to had no
+way off it, because one corner block of its parapet closed the gap to the
+road. And the last steps of the upper stair were missing: the opening cut for
+it in the watch room's floor had been written after the stair and had wiped
+its top. All three were mended in the world by hand and in the design, and
+the sea mark was drawn with them in mind: a landing stone, a ladder that ends
+at a floor and not at a hatch.
+
 `design` draws one as pictures: alone on flat ground from any side, or laid
 into the world at a place, seen from where the body stands, so a tower can be
 looked at in its landscape before a single block is placed. Nothing in the
@@ -339,6 +361,13 @@ without a pause until the server let go of a body that no longer answered, so
 a cave is now left alone and a search that fails pauses. And the rule that
 leaves a cave alone must not take the plan's own andesite wall over a doorway
 for the ground, or the doors are never hung.
+
+The four sea marks, about 1,100 to 1,400 blocks each in ten to sixteen blocks
+of water, took under a minute apiece (24 blocks a second), none failed. One
+more thing was learned mending the lighthouse afterwards: a small plan laid
+inside a building of natural stone looks like a cave to that same rule, since
+the stone overhead is not its own. Naming the stone overhead in the plan, as
+it stands, is enough.
 
 ## Running it
 
