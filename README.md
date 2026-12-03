@@ -432,7 +432,11 @@ It was built and tested against Paper 1.21.11 in offline mode, with a
 whitelist, AuthMe Reloaded 6.0.1 and ViaVersion, on a laptop. An offline-mode
 server shows everyone in a default skin; SkinsRestorer (15.12.6 here) gives
 the people who play from real accounts their own skins back, by name, while
-the body goes on joining with its password. Such a server
+the body goes on joining with its password. The body has a face of its own
+too: `scripts/skin.js` paints `skins/Anthropologos.png`, a lighthouse keeper
+whose head is a lantern, and `/skin url` with that file's address puts it on
+once. The eyes draw a player in their own skin when a file with their name
+lies in `skins/` or in `local/skins/`. Such a server
 goes in `local-server/` (not in git). `scripts/rcon.js` sends console commands
 to it over RCON, reading the password from `local-server/rcon-password.txt`:
 

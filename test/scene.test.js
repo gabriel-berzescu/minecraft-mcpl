@@ -132,3 +132,20 @@ test('a lit scene works out its light: the sky falls straight down and creeps si
   assert.equal(sky(9, 1, 4), 14, 'and under its edge it is one step from the open');
   assert.equal(scene.light(5, 0, 5), 0xf0, 'outside the box the sky is open');
 });
+
+test('the body has a face of its own: a skin file by its name is found, whole and with its second layer', async () => {
+  const { Textures } = await import('../src/see/textures.js');
+  const { decodePng } = await import('../src/see/png.js');
+  const { readFileSync } = await import('node:fs');
+  const skin = new Textures(null).skin('Anthropologos');
+  assert.ok(skin && skin.slim === false, 'found, with the wide arms');
+  assert.equal(new Textures(null).skin('NobodyOfThatName'), null);
+  assert.equal(new Textures(null).skin('../Anthropologos'), null, 'a name is a name, not a path');
+  const image = decodePng(readFileSync(new URL('../skins/Anthropologos.png', import.meta.url)));
+  assert.deepEqual([image.width, image.height], [64, 64]);
+  const alpha = (x, y) => image.data[(y * 64 + x) * 4 + 3];
+  for (let x = 8; x < 16; x++) for (let y = 8; y < 16; y++) assert.equal(alpha(x, y), 255, 'the face is whole');
+  assert.equal(alpha(40, 8), 255, 'the lantern\'s frame is on the second layer');
+  assert.equal(alpha(44, 12), 0, 'and the glass shows through the middle of it');
+  assert.equal(alpha(60, 20), 0, 'what the model does not use is left clear');
+});

@@ -131,8 +131,10 @@ export class Creatures {
     if (grounded && name !== 'item' && entity.info?.pose !== 'sleeping') this.#shadow(pose, Math.max(0.3, Math.min(0.9, (entity.width ?? 0.6) * 0.8)), light);
 
     if (entity.type === 'player' || name === 'player') {
-      const skin = defaultSkin(entity.username ?? '');
-      const texture = this.textures.get(`entity/player/${skin.slim ? 'slim' : 'wide'}/${skin.name}`);
+      // Their own skin when there is a file for it, else the one the game deals out by name.
+      const own = this.textures.real ? this.textures.skin(entity.username) : null;
+      const skin = own ?? defaultSkin(entity.username ?? '');
+      const texture = own ? own.texture : this.textures.get(`entity/player/${skin.slim ? 'slim' : 'wide'}/${skin.name}`);
       const info = entity.info ?? {};
       if (!texture) return this.#plain(pose, entity, light, 0x3a8a8a, yaw), entity.height + 0.5;
       drawer.use(texture, light);

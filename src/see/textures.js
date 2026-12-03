@@ -7,7 +7,13 @@
 
 import { readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { decodePng } from './png.js';
+
+// Skins of players who have one of their own: `skins/` holds this project's (the body's own
+// face), `local/skins/` whatever was fetched for other people and is not ours to publish.
+// A file is <name>.png for the wide arms, <name>.slim.png for the narrow ones.
+const SKIN_DIRS = ['../../skins/', '../../local/skins/'].map((dir) => fileURLToPath(new URL(dir, import.meta.url)));
 
 export const SOLID = 0;
 export const CUTOUT = 1;
@@ -97,6 +103,27 @@ export class Textures {
     }
     this.cache.set(name, texture);
     return texture;
+  }
+
+  /** A player's own skin, if a file for that name is there: { texture, slim }, or null. */
+  skin(username, dirs = SKIN_DIRS) {
+    if (!username || !/^\w{1,32}$/.test(username)) return null;
+    const key = `skin/${username}`;
+    let skin = this.cache.get(key);
+    if (skin !== undefined) return skin;
+    skin = null;
+    for (const dir of dirs) {
+      for (const slim of [false, true]) {
+        const file = join(dir, `${username}${slim ? '.slim' : ''}.png`);
+        if (skin || !existsSync(file)) continue;
+        try {
+          const image = decodePng(readFileSync(file));
+          if (image.width === 64 && image.height === 64) skin = { texture: build(key, 64, 64, image.data), slim };
+        } catch { /* a skin that cannot be read is no skin */ }
+      }
+    }
+    this.cache.set(key, skin);
+    return skin;
   }
 
   /** A one-pixel texture of a colour 0xRRGGBB, with alpha 0..255. */
