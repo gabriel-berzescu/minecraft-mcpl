@@ -429,7 +429,10 @@ same file as `loginPassword`, and logs in with it afterwards.
 ## A server to play on
 
 It was built and tested against Paper 1.21.11 in offline mode, with a
-whitelist, AuthMe Reloaded 6.0.1 and ViaVersion, on a laptop. Such a server
+whitelist, AuthMe Reloaded 6.0.1 and ViaVersion, on a laptop. An offline-mode
+server shows everyone in a default skin; SkinsRestorer (15.12.6 here) gives
+the people who play from real accounts their own skins back, by name, while
+the body goes on joining with its password. Such a server
 goes in `local-server/` (not in git). `scripts/rcon.js` sends console commands
 to it over RCON, reading the password from `local-server/rcon-password.txt`:
 
