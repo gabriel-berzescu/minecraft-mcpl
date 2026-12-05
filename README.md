@@ -555,6 +555,15 @@ Use it only on a server that is yours.
     times a second, and it can neither walk off nor fall off. After each tick
     of the library's physics the body looks for a hull under its feet and
     stands on it.
+15. **Getting out of bed.** Since 1.21.6 the game numbers a player's
+    commands differently, and the library's `wake()` still sends the old
+    number for "leave bed", which now means "stop sprinting". The server
+    went on holding the body asleep in its bed while the body's own picture
+    of itself walked off and built: it surveyed a field, set four corner
+    posts and said so in chat, and none of it had happened. A friend said
+    "but you are still in bed, that is how I see you". The body sends the
+    right number itself and does not start anything until the server has
+    let it up.
 
 ## What is not there yet
 
@@ -567,6 +576,11 @@ Use it only on a server that is yours.
   (Dying has, by now.)
 - The body's legs do not know that an open hatch over a ladder is a rung;
   that climb is done by hand through `run_js`.
+- From behind a closed door, a walk of more than about fifty blocks gives up
+  without trying the door, and `build` calls every cell out of reach. Going
+  through the door first (`pass_door`) mends both.
+- `collect` leaves the tops of some trees hanging when it cannot climb to
+  them, and says which.
 - In pictures the body's eyes draw no armour.
 - Gathering for a design. `build_design` wants every item in the inventory
   first; working out what to mine, smelt and craft for a bill of materials,

@@ -891,7 +891,7 @@ export class Body {
     job.promise = (async () => {
       try {
         // Whatever comes next, it is not done lying down.
-        if (bot.isSleeping && !opts.toBed) { try { await bot.wake(); } catch { /* already up */ } }
+        if (bot.isSleeping && !opts.toBed) await this.#getUp(bot);
         const result = await fn(job);
         job.done = true;
         if (this.job === job) this.job = null;
@@ -909,6 +909,25 @@ export class Body {
       }
     })();
     return job;
+  }
+
+  /**
+   * Get out of bed, and know that I am out. Since 1.21.6 the game numbers a player's commands
+   * differently (the two sneak commands went elsewhere), and the library's wake() still sends
+   * the old number for "leave bed", which now means "stop sprinting". The server went on
+   * holding the body asleep in its bed while its own picture of itself walked off, dug and
+   * built: nothing it did counted, and the others saw it lying there (library problem 15).
+   */
+  async #getUp(bot) {
+    const protocol = Number(bot.protocolVersion ?? bot.registry?.version?.version ?? 0);
+    const leaveBed = protocol >= 771 ? 0 : 2; // 771 is 1.21.6
+    try {
+      bot._client.write('entity_action', { entityId: bot.entity.id, actionId: leaveBed, jumpBoost: 0 });
+    } catch { /* gone */ }
+    if (!(await until(() => !bot.isSleeping, 3000))) {
+      throw new Error('I am still in bed: the server has not let me up.');
+    }
+    await sleep(150); // the server now puts me beside the bed
   }
 
   /**
