@@ -93,6 +93,21 @@ events.onEvent((ev) => {
   }, delay);
 });
 
+// A line in the bell's file means: this has not been read. So the file is emptied whenever the
+// mind reads, and when a new body starts (the old one's unread news went with it). A bell that
+// is hung up a moment after something happened then finds the line waiting and rings at once.
+// Before, the bell listened only for lines written after it was hung up, and someone who came
+// in during the few seconds between a reading and the hanging up was never announced.
+function clearBell() {
+  try {
+    if (existsSync(BELL_PATH) && readFileSync(BELL_PATH, 'utf8').length) writeFileSync(BELL_PATH, '');
+  } catch (e) {
+    log('the bell was not cleared:', e.message);
+  }
+}
+clearBell();
+events.onTake(clearBell);
+
 function ringBell(text, tag) {
   try {
     appendFileSync(BELL_PATH, `${JSON.stringify({ t: new Date().toISOString(), tag, text })}\n`);

@@ -11,6 +11,7 @@ export class EventLog {
     this.seen = 0;
     this.waiters = new Set();
     this.listeners = new Set();
+    this.readers = new Set();
   }
 
   /**
@@ -31,6 +32,9 @@ export class EventLog {
 
   onEvent(fn) { this.listeners.add(fn); return () => this.listeners.delete(fn); }
 
+  /** Called whenever the mind has read what was unread: whatever was rung for is old news now. */
+  onTake(fn) { this.readers.add(fn); return () => this.readers.delete(fn); }
+
   unseen() { return this.items.filter((e) => e.id > this.seen); }
 
   /**
@@ -40,7 +44,12 @@ export class EventLog {
    */
   take() {
     const u = this.unseen();
-    if (u.length) this.seen = u[u.length - 1].id;
+    if (u.length) {
+      this.seen = u[u.length - 1].id;
+      for (const r of this.readers) {
+        try { r(u); } catch { /* a reader's problem is not the log's */ }
+      }
+    }
     const newest = new Map();
     for (const e of u) if (AMBIENT.has(e.kind)) newest.set(e.kind, e.id);
     return u.filter((e) => !AMBIENT.has(e.kind) || newest.get(e.kind) === e.id);

@@ -74,6 +74,13 @@ protocol support and no special flag. This was tested by going to sleep in a
 bed in the game and ending the turn: a visitor joined, the bell rang five
 seconds later, and the session woke by itself and answered.
 
+A line in that file means "this has not been read": the body empties the file
+whenever the mind reads its events, and the script rings for what is already
+there when it starts. At first it listened only for lines written after it
+was started, and someone who came in during the few seconds between a reading
+and the next start of the bell was never announced; a friend then played
+alone for twenty minutes before saying a word.
+
 ## Manners
 
 These came from playing with other people, mostly from getting them wrong

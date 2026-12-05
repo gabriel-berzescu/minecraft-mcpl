@@ -67,6 +67,24 @@ test('event log: keeps only the newest when full', () => {
   assert.deepEqual(log.take().map((e) => e.text), ['2', '3', '4']);
 });
 
+test('event log: whoever keeps the bell is told when the mind has read', () => {
+  const log = new EventLog();
+  const read = [];
+  const off = log.onTake((events) => read.push(events.map((e) => e.text)));
+  log.take();
+  assert.deepEqual(read, [], 'nothing unread, nothing to tell');
+  log.add('player', 'Alex joined the game.', { wake: true });
+  log.add('time', 'It is morning.');
+  log.take();
+  assert.deepEqual(read, [['Alex joined the game.', 'It is morning.']]);
+  log.take();
+  assert.equal(read.length, 1, 'reading again with nothing new tells nothing');
+  off();
+  log.add('player', 'Alex left the game.', { wake: true });
+  log.take();
+  assert.equal(read.length, 1, 'and it can stop listening');
+});
+
 test('ago and formatEvents', () => {
   const now = 1_000_000;
   assert.equal(ago(now - 500, now), 'just now');

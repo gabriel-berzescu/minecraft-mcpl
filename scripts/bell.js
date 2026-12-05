@@ -7,8 +7,10 @@
 // A host that tells its agent when a background command finishes (Claude Code
 // does) is woken by the exit, and the printed lines say why. It needs no
 // protocol support: the body appends a line to bell.local.jsonl whenever a
-// waking event has gone unread for a few seconds, and this script waits for
-// the next line.
+// waking event has gone unread for a few seconds, and empties the file
+// whenever the mind reads. So a line in the file is something unread: this
+// script rings for what is there when it starts, or else waits for the next
+// line.
 
 import { existsSync, statSync, openSync, readSync, closeSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -20,7 +22,7 @@ const minutes = Number(process.argv[2] ?? 60);
 const deadline = Date.now() + (Number.isFinite(minutes) && minutes > 0 ? minutes : 60) * 60_000;
 const size = () => (existsSync(path) ? statSync(path).size : 0);
 
-let from = size();
+let from = 0;
 const timer = setInterval(() => {
   const now = size();
   if (now < from) from = 0; // the file was cleared: start over
