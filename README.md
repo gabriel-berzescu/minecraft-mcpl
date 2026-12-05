@@ -104,7 +104,7 @@ once.
 | Talking | `say`, `whisper`, `command` |
 | Moving | `go_to` (a player, a kind of block, or coordinates), `follow`, `stop`, `pass_door` |
 | Boats | `launch`, `board`, `sail`, `disembark` |
-| Working | `collect`, `craft`, `place`, `build`, `chest`, `use_block` |
+| Working | `collect`, `pick_up`, `craft`, `place`, `build`, `chest`, `use_block` |
 | Living things | `shear`, `plant`, `attack` |
 | With others | `give` |
 | Body | `equip`, `eat`, `sleep` |
@@ -159,6 +159,11 @@ step when it sees water at the bottom. On the way down from a tower's gallery
 it went over the rail, twenty blocks, toward knee-deep water beside a stone
 collar, and the body kept 2 health of 20. Its legs now drop three blocks at
 most, water or not, and take the ladder.
+
+On a ladder the body holds on. A walk that ended on a rung, "near enough" to
+the floor above, used to let go there and slide to the bottom again; now it
+keeps the sneak key down, as a player does, until it is given something else
+to do.
 
 `run_js` runs JavaScript against the body, inside the server process, for
 whatever the other tools lack. On the first day the floor of the house, the
@@ -554,10 +559,7 @@ Use it only on a server that is yours.
 - `eat`, `attack` and `use_block` are written but have not been played with.
   (Dying has, by now.)
 - The body's legs do not know that an open hatch over a ladder is a rung;
-  that climb is done by hand through `run_js`. At the top of a ladder they
-  let go as soon as they are "near enough" and slide back down, unless the
-  walk is asked for the exact block.
-- No tool picks up what lies on the ground; walking over it does.
+  that climb is done by hand through `run_js`.
 - In pictures the body's eyes draw no armour.
 - Gathering for a design. `build_design` wants every item in the inventory
   first; working out what to mine, smelt and craft for a bill of materials,

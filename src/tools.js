@@ -244,6 +244,18 @@ export function buildTools({ body, events, getFace, config }) {
       },
     },
     {
+      name: 'pick_up',
+      description: 'Pick up what lies on the ground around me: everything within the radius, or one kind (a family such as sapling matches every sapling). Walks to each thing in turn, nearest first.',
+      inputSchema: obj({
+        item: str('Only this kind, for example stick or sapling. Default: everything.'),
+        radius: num('How far to look, in blocks. Default 24, at most 48.'),
+      }),
+      async run(a) {
+        const job = body.gather(a.item ?? null, a.radius ?? 24);
+        return settle(job, 10_000);
+      },
+    },
+    {
       name: 'craft',
       description: 'Craft an item from what I carry. Uses a crafting table within 32 m when the recipe needs one, and says what is missing when it cannot be done.',
       inputSchema: obj({ item: str('Item name, for example oak_planks, stick, wooden_pickaxe.'), count: num('How many. Default 1.') }, ['item']),

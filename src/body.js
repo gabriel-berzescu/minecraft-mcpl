@@ -887,6 +887,7 @@ export class Body {
     const ring = !opts.quiet;
     if (ring) this.lastDid = Date.now();
     bot.pathfinder.setMovements(this.#movements(opts));
+    try { bot.setControlState('sneak', false); } catch { /* not in the world */ }
     job.promise = (async () => {
       try {
         // Whatever comes next, it is not done lying down.
@@ -903,10 +904,24 @@ export class Body {
         if (ring) this.lastDid = Date.now();
         if (this.bot === bot && this.inWorld && !this.job) {
           try { bot.pathfinder.setGoal(null); } catch { /* no goal */ }
+          this.#cling(bot);
         }
       }
     })();
     return job;
+  }
+
+  /**
+   * Hold on to a ladder. A walk that ends on a rung ("near enough" to the floor above) used to
+   * let go there, and the body slid all the way down again. A player keeps the sneak key down to
+   * stay on a ladder; so does the body, until its next job.
+   */
+  #cling(bot) {
+    try {
+      const at = bot.blockAt(bot.entity.position);
+      const rung = !!at && /^(ladder|vine|.*_vines(_plant)?|scaffolding)$/.test(at.name);
+      bot.setControlState('sneak', rung && !bot.entity.onGround);
+    } catch { /* not in the world */ }
   }
 
   cancelJob() {
@@ -1298,6 +1313,45 @@ export class Body {
       }
       await sleep(250);
     }
+  }
+
+  /**
+   * Pick up what lies on the ground around me: everything within `radius`, or one kind (a family
+   * such as "sapling" matches every sapling). Walks to each thing in turn, nearest first, and
+   * through doors when it has to.
+   */
+  gather(itemName = null, radius = 24) {
+    const bot = this.need();
+    const r = Math.min(48, Math.max(2, Number(radius) || 24));
+    const want = itemName ? String(itemName).toLowerCase().replace(/^minecraft:/, '') : null;
+    const kind = (e) => { try { return e.getDroppedItem?.()?.name ?? ''; } catch { return ''; } };
+    const fits = (e) => !want || kind(e) === want || kind(e).endsWith(`_${want}`);
+    const lying = (skip) => Object.values(bot.entities)
+      .filter((e) => e.name === 'item' && e.position && !skip.has(e.id) && fits(e) && e.position.distanceTo(bot.entity.position) <= r);
+    if (!lying(new Set()).length) throw new Error(`I see ${want ? `no ${want}` : 'nothing'} lying on the ground within ${r} m.`);
+    return this.startJob(`pick up ${want ?? 'what lies on the ground'}`, async (job) => {
+      const before = this.#counts(bot);
+      const skipped = new Set();
+      const started = Date.now();
+      for (;;) {
+        this.#check(job);
+        const next = lying(skipped).sort((a, b) => a.position.distanceTo(bot.entity.position) - b.position.distanceTo(bot.entity.position))[0];
+        if (!next || Date.now() - started > 180_000) break;
+        const p = next.position.clone();
+        try {
+          await this.#walkTo(job, new goals.GoalNear(p.x, p.y, p.z, 0.7), p);
+          await sleep(350);
+        } catch (e) {
+          if (job.cancelled) throw e;
+        }
+        // Still lying there: out of my reach (in a tree, under water), or my pockets are full.
+        if (bot.entities[next.id]) skipped.add(next.id);
+      }
+      const gained = this.#gained(before, this.#counts(bot));
+      const left = skipped.size ? ` ${skipped.size} I could not get to, or could not carry.` : '';
+      if (!gained) throw new Error(`I picked up nothing.${left}`);
+      return `Picked up: ${gained}.${left}`;
+    }, { kind: 'walk' });
   }
 
   #counts(bot) {
