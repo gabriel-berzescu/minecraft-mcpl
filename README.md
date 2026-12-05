@@ -224,7 +224,13 @@ and the bed in the refuge at its foot. Four of them now stand a hundred blocks
 apart between the house and the Crossing, their colours running from orange
 at the home end to the Crossing's own purple, so a boat always knows which way
 it is heading; every door faces the Crossing, which makes each tower a compass
-too.
+too. A second line was asked for two days later, from the house to a village
+found across the water, and it runs the other way round the colour wheel:
+yellow, lime, green, cyan. Two of those stand in water and two on land, the
+last on a hilltop. On land the same design is used as it is: its pier goes
+down into the hill as far as the lowest ground under it, what is already rock
+is left as rock, and the course drawn for the water line is laid at the ground
+where the landing stone lies.
 
 Pictures are not feet. On that first visit the Crossing was walked for the
 first time, and three things no picture had shown were found within the hour.
