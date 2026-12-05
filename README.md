@@ -32,6 +32,18 @@ when hungry, hits back, runs when outmatched (unarmed against two, or at low
 health), swims up for air, and looks at whoever speaks. A reflex that drops an
 action says so.
 
+The fighting reflexes were rewritten after the body's first death, in the
+Nether, which they helped bring about (`src/reflexes.js`). The body now knows
+who hurt it, from the game's own word with each blow, instead of guessing at
+whoever stands nearest. It does not start a fight with creatures that leave
+you alone until struck (a zombified piglin, a piglin, an enderman): it hits
+only the one that hit it. An axe is no longer taken for an answer to seven
+enemies, and being shot from out of reach counts as a reason to run. And when
+it runs in a dimension it entered by a portal, it runs to that portal and
+through it, not merely away. One more thing the Nether taught, about the game
+and not the body: on peaceful the piglins are still there, and their arrows
+hurt.
+
 **Habits run without the mind too.** Dusk and rain are noted as events, but
 they do not call a mind that is away: a game day is twenty minutes long. So
 the body keeps two habits of its own when it has a home and has been left
@@ -442,7 +454,9 @@ the body goes on joining with its password. The body has a face of its own
 too: `scripts/skin.js` paints `skins/Anthropologos.png`, a lighthouse keeper
 whose head is a lantern, and `/skin url` with that file's address puts it on
 once. The eyes draw a player in their own skin when a file with their name
-lies in `skins/` or in `local/skins/`. Such a server
+lies in `skins/` or in `local/skins/`, and the body puts other players' skins
+there itself when it first sees them, from the game's texture store and from
+no other address. Such a server
 goes in `local-server/` (not in git). `scripts/rcon.js` sends console commands
 to it over RCON, reading the password from `local-server/rcon-password.txt`:
 
@@ -499,6 +513,13 @@ Use it only on a server that is yours.
 12. **A swallowed move.** After the server has put a player somewhere (on
     joining, by a command, or back where it was), CraftBukkit drops one of
     the next moves or turns whole. Wings offers it a turn to swallow.
+13. **Riders.** When someone gets out of a boat the server sends the boat's
+    new, shorter list of passengers. The library adds whoever is on the list
+    and never lets go of whoever is no longer on it, so that player stays
+    "in" the boat for ever; and it never moves a rider with the vehicle. Ask
+    where they are and you are told where they got in, or where the boat was
+    left. The body listens to the same packet and lets them go, and carries
+    riders along when their vehicle moves.
 
 ## What is not there yet
 
@@ -507,8 +528,12 @@ Use it only on a server that is yours.
 - MCPL pushes waking a Claude Code session. The bridge forwards them, but the
   session has to be started with the bridge's channel flag for them to be
   shown, and that has not been tried. The bell does the job without it.
-- `chest`, `eat`, `equip`, `attack` and `use_block` are written but have not
-  been played with. Neither has dying.
+- `eat`, `attack` and `use_block` are written but have not been played with.
+  (Dying has, by now.)
+- No tool puts a boat on the water or climbs out of the sea onto a ledge, and
+  the body's legs do not know that an open hatch over a ladder is a rung.
+  All three are done by hand through `run_js` when they come up.
+- In pictures the body's eyes draw no armour.
 - Gathering for a design. `build_design` wants every item in the inventory
   first; working out what to mine, smelt and craft for a bill of materials,
   and doing it, is still the mind's job, tool by tool. There is no smelting

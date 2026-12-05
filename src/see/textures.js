@@ -5,7 +5,7 @@
 // Uint32Array, one pixel per entry, bytes R G B A from the low end (as the file has them on a
 // little-endian machine). `kind` says how its alpha has to be drawn.
 
-import { readFileSync, existsSync } from 'node:fs';
+import { readFileSync, existsSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { decodePng } from './png.js';
@@ -108,22 +108,26 @@ export class Textures {
   /** A player's own skin, if a file for that name is there: { texture, slim }, or null. */
   skin(username, dirs = SKIN_DIRS) {
     if (!username || !/^\w{1,32}$/.test(username)) return null;
+    // A skin may arrive, or change, while the body is in the world (it is fetched when a player
+    // is first seen), so the file is looked for every time and read again when it is newer.
     const key = `skin/${username}`;
-    let skin = this.cache.get(key);
-    if (skin !== undefined) return skin;
-    skin = null;
     for (const dir of dirs) {
       for (const slim of [false, true]) {
         const file = join(dir, `${username}${slim ? '.slim' : ''}.png`);
-        if (skin || !existsSync(file)) continue;
+        if (!existsSync(file)) continue;
         try {
+          const stamp = statSync(file).mtimeMs;
+          const had = this.cache.get(key);
+          if (had && had.file === file && had.stamp === stamp) return had.skin;
           const image = decodePng(readFileSync(file));
-          if (image.width === 64 && image.height === 64) skin = { texture: build(key, 64, 64, image.data), slim };
+          if (image.width !== 64 || image.height !== 64) continue;
+          const skin = { texture: build(key, 64, 64, image.data), slim };
+          this.cache.set(key, { file, stamp, skin });
+          return skin;
         } catch { /* a skin that cannot be read is no skin */ }
       }
     }
-    this.cache.set(key, skin);
-    return skin;
+    return null;
   }
 
   /** A one-pixel texture of a colour 0xRRGGBB, with alpha 0..255. */

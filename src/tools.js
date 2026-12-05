@@ -362,7 +362,10 @@ export function buildTools({ body, events, getFace, config }) {
       noEvents: true,
       async run(a) {
         const seconds = Math.min(100, Math.max(1, a.seconds ?? 30));
-        const woke = await events.waitForWake(seconds * 1000);
+        // The habits may know that the mind is only waiting, not in the middle of something.
+        body.waiting = true;
+        let woke;
+        try { woke = await events.waitForWake(seconds * 1000); } finally { body.waiting = false; }
         const news = events.take();
         if (!news.length) return `Nothing happened in ${seconds} s. ${where()}`;
         return `${formatEvents(news)}\n\n${woke ? '' : `(Nothing urgent in ${seconds} s.) `}${where()}`;

@@ -7,9 +7,16 @@ import mineflayer from 'mineflayer';
 import pathfinderPkg from 'mineflayer-pathfinder';
 import vec3Pkg from 'vec3';
 import nbt from 'prismarine-nbt';
+import { mkdirSync, existsSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
 import { whereFrom, xyz, clock, isHostile } from './look.js';
+import { mayStrike, outmatched, settlePassengers, skinSource } from './reflexes.js';
 
 const { pathfinder, Movements, goals } = pathfinderPkg;
+// Where other players' skins are kept for the eyes (not in git), and the project's own.
+const SKINS_LOCAL = fileURLToPath(new URL('../local/skins/', import.meta.url));
+const SKINS_OWN = fileURLToPath(new URL('../skins/', import.meta.url));
 const Vec3 = vec3Pkg.Vec3 ?? vec3Pkg;
 
 export { goals, Vec3 };
@@ -106,6 +113,14 @@ export class Body {
     this.lastHabit = 0;
     this.bedTries = 0;
     this.rainTries = 0;
+    // True while the mind sits in `wait`: nothing is being done, as opposed to the pause between two steps of something.
+    this.waiting = false;
+    // Who has hurt me, and when (entity id -> time); the last of them; and where I came into this dimension.
+    this.provokedBy = new Map();
+    this.lastAttacker = null;
+    this.arrival = null;
+    this.dimension = null;
+    this.skinHashes = new Map();
   }
 
   get inWorld() { return this.state === 'in-world' && !!this.bot?.entity; }
@@ -248,6 +263,35 @@ export class Body {
       this.#system(bot, String(text ?? ''));
     });
 
+    // Who hurt me: the game says so with every blow (the id of the one behind it, plus one).
+    bot._client.on('damage_event', (packet) => {
+      try {
+        if (!bot.entity || packet.entityId !== bot.entity.id) return;
+        const by = packet.sourceCauseId > 0 ? bot.entities[packet.sourceCauseId - 1] : null;
+        if (!by || by === bot.entity) return;
+        const now = Date.now();
+        this.provokedBy.set(by.id, now);
+        if (this.provokedBy.size > 64) for (const [id, at] of this.provokedBy) if (now - at > 60_000) this.provokedBy.delete(id);
+        this.lastAttacker = { id: by.id, name: by.username ?? by.name ?? 'something', player: by.type === 'player', at: now };
+      } catch { /* a blow I cannot read is still a blow; the health reading tells of it */ }
+    });
+    // Riders: the library never lets go of one who got out, and never moves one who is carried.
+    bot._client.on('set_passengers', (packet) => {
+      try { settlePassengers(bot.entities, packet.entityId, packet.passengers ?? []); } catch { /* keep going */ }
+    });
+    bot.on('entityMoved', (vehicle) => {
+      if (!vehicle?.passengers?.length) return;
+      for (const rider of vehicle.passengers) {
+        // My own place in a boat I steer is written by the steering itself.
+        if (!rider?.position || (rider === bot.entity && vehicle.passengers[0] === bot.entity)) continue;
+        rider.position.set(vehicle.position.x, vehicle.position.y, vehicle.position.z);
+      }
+    });
+    // Skins, for the eyes: fetched once from the game's texture store when a player is first seen.
+    const skin = (player) => { this.#fetchSkin(player).catch(() => {}); };
+    bot.on('playerJoined', skin);
+    bot.on('playerUpdated', skin);
+
     bot.on('playerJoined', (player) => {
       if (!player?.username || player.username === bot.username) return;
       if (this.state !== 'in-world' || Date.now() - this.spawnedAt < 3000) return;
@@ -267,6 +311,16 @@ export class Body {
       const p = bot.entity?.position;
       this.cancelJob();
       this.events.add('death', `I died${p ? ` at ${xyz(p)}` : ''}. Whatever I carried is on the ground there for about five minutes.`, { wake: true });
+    });
+    // Coming into another dimension: remember where, because that is also the way back out.
+    bot.on('spawn', () => {
+      const dimension = bot.game?.dimension ?? null;
+      if (dimension !== this.dimension) {
+        const p = bot.entity?.position;
+        this.arrival = this.dimension !== null && p ? { dimension, x: p.x, y: p.y, z: p.z } : null;
+        this.dimension = dimension;
+        this.provokedBy.clear();
+      }
     });
     bot.on('spawn', () => {
       if (!this.dead) return;
@@ -438,7 +492,10 @@ export class Body {
       const serious = h <= 8 || lost >= 6;
       if (serious || now - this.lastHurtEvent > 6000) {
         this.lastHurtEvent = now;
-        const who = attacker ? ` A ${attacker.name} is ${attacker.d < 1.6 ? 'right next to me' : `${Math.round(attacker.d)} m away`}.` : '';
+        // Who did it, when the game said so; otherwise only who stands near, which is not the same thing.
+        const by = this.lastAttacker && now - this.lastAttacker.at < 1500 ? this.lastAttacker : null;
+        const who = by ? ` It was ${by.player ? by.name : `a ${by.name}`}${by.player ? ' (a player: most likely a swing that missed its mark)' : ''}.`
+          : attacker ? ` A ${attacker.name} is ${attacker.d < 1.6 ? 'right next to me' : `${Math.round(attacker.d)} m away`}.` : '';
         this.events.add('hurt', `I was hurt: health ${Math.round(h)}/20.${who}`, { wake: h <= 10 || lost >= 6 });
       }
     }
@@ -486,7 +543,10 @@ export class Body {
     if (t >= 12542 && t < 23460) {
       // Pose 2 in a player's metadata is "sleeping".
       const othersAsleep = Object.values(bot.players).some((p) => p.entity && p.entity !== bot.entity && p.entity.metadata?.[6] === 2);
-      if (this.bedTries < 3 && idle >= (othersAsleep ? 8_000 : 60_000)) {
+      // When someone lies down I follow at once, if the mind is only waiting. If it is between two
+      // steps of something (a pause of ten seconds is nothing to it) the body must not walk off
+      // to bed with a boat half boarded, which it did.
+      if (this.bedTries < 3 && idle >= (othersAsleep ? (this.waiting ? 8_000 : 45_000) : 60_000)) {
         this.lastHabit = now;
         this.bedTries++;
         const why = othersAsleep ? 'Someone went to bed and I had nothing going on' : 'Night fell and I had nothing going on';
@@ -577,15 +637,20 @@ export class Body {
     if (this.config.defend === false || this.fleeing) return;
     // In creative mode nothing can hurt me, and a drowned swimming past a pier is no reason to drop the pier.
     if (bot.game?.gameMode === 'creative') return;
-    const near = this.#hostilesWithin(bot, 8);
+    // Those that mean it: the ones that start fights, and of the others only those that have hurt me.
+    const near = this.#hostilesWithin(bot, 8).filter((n) => mayStrike(n.e, { now, provokedBy: this.provokedBy }));
+    // Hurt just now by something I cannot reach: an archer. It may be farther off than I look for the rest.
+    const by = this.lastAttacker && !this.lastAttacker.player && now - this.lastAttacker.at < 3000 ? bot.entities[this.lastAttacker.id] : null;
+    const shot = !!by?.position && by.position.distanceTo(bot.entity.position) > 4;
+    if (shot && !near.some((n) => n.e === by)) near.push({ e: by, d: by.position.distanceTo(bot.entity.position) });
     if (!near.length) return;
     const weapon = this.#weapon(bot);
     const pressing = near.filter((n) => n.d <= 4);
     const creeper = near.some((n) => n.e.name === 'creeper' && n.d <= 5);
     const health = bot.health ?? 20;
-    const outmatched = pressing.length > 0 && (health <= 8 || (!weapon && (pressing.length >= 2 || health <= 14)));
+    const run = outmatched({ health, armed: !!weapon, pressing: pressing.length, around: near.length, shot });
     // A walk the mind chose is already a way out; anything else gives way to running.
-    if ((creeper || outmatched) && this.job?.kind !== 'walk') { this.#flee(bot, near, now, !!weapon); return; }
+    if ((creeper || run) && this.job?.kind !== 'walk') { this.#flee(bot, near, now, !!weapon); return; }
 
     const target = near[0];
     if (target.d > 3.6) return;
@@ -619,7 +684,25 @@ export class Body {
         : `I am ${armed ? '' : 'unarmed and '}at health ${Math.round(bot.health)}/20`;
       this.events.add('flee', `Running from ${who}: ${why}.${dropped ? ` I dropped: ${dropped.label}.` : ''}`, { wake: true });
     }
-    const job = this.startJob(`get away from ${who}`, async (j) => {
+    const door = this.#wayOut(bot);
+    const job = this.startJob(door ? `get away from ${who}, back through the portal` : `get away from ${who}`, async (j) => {
+      if (door) {
+        // The way I came in is the best way out: to it, into it, and stand still until it takes me.
+        const from = bot.game?.dimension;
+        try {
+          await Promise.race([bot.pathfinder.goto(new goals.GoalBlock(door.x, door.y, door.z)), sleep(9000)]);
+        } catch { /* no way to it: run like anywhere else */ }
+        this.#check(j);
+        if (bot.blockAt(bot.entity.position, false)?.name === 'nether_portal') {
+          bot.pathfinder.setGoal(null);
+          bot.clearControlStates();
+          if (await until(() => bot.game?.dimension !== from, 7000)) {
+            await sleep(400);
+            return `I went back through the portal and I am at ${xyz(bot.entity.position)}, health ${Math.round(bot.health)}/20`;
+          }
+        }
+        this.#check(j);
+      }
       for (let leg = 0; leg < 8; leg++) {
         const threats = this.#hostilesWithin(bot, 14);
         if (!threats.length) break;
@@ -640,6 +723,52 @@ export class Body {
       return `I am at ${xyz(bot.entity.position)}, health ${Math.round(bot.health)}/20${left ? `, and ${left} hostile creature${left > 1 ? 's are' : ' is'} still within 14 m` : ', and nothing hostile is near'}`;
     }, { kind: 'flee' });
     job.promise.finally(() => { this.fleeing = false; });
+  }
+
+  /** The portal I came into this dimension by, if I am still near it: the lowest of its cells, where feet go. */
+  #wayOut(bot) {
+    const a = this.arrival;
+    if (!a || a.dimension !== bot.game?.dimension) return null;
+    const me = bot.entity.position;
+    if (Math.hypot(me.x - a.x, me.z - a.z) > 64) return null;
+    const id = bot.registry.blocksByName.nether_portal?.id;
+    if (id === undefined) return null;
+    const cells = bot.findBlocks({ matching: id, point: new Vec3(a.x, a.y, a.z), maxDistance: 6, count: 12 });
+    if (!cells.length) return null;
+    return cells.sort((p, q) => p.y - q.y || p.distanceTo(me) - q.distanceTo(me))[0];
+  }
+
+  /**
+   * Keep a copy of a player's skin for the eyes, from the game's own texture store and nowhere
+   * else. Other people's go under local/ (not ours to publish); a name with a skin in skins/ is
+   * the project's own and is left alone.
+   */
+  async #fetchSkin(player) {
+    if (this.config.fetchSkins === false) return;
+    const name = player?.username;
+    if (!name || !/^\w{1,32}$/.test(name)) return;
+    const source = skinSource(player.skinData);
+    if (!source || this.skinHashes.get(name) === source.hash) return;
+    if (existsSync(join(SKINS_OWN, `${name}.png`)) || existsSync(join(SKINS_OWN, `${name}.slim.png`))) return;
+    this.skinHashes.set(name, source.hash);
+    const file = join(SKINS_LOCAL, `${name}${source.slim ? '.slim' : ''}.png`);
+    const other = join(SKINS_LOCAL, `${name}${source.slim ? '' : '.slim'}.png`);
+    const mark = join(SKINS_LOCAL, `${name}.hash`);
+    try {
+      if (existsSync(file) && existsSync(mark) && readFileSync(mark, 'utf8').trim() === source.hash) return;
+      const res = await fetch(source.url, { headers: { 'user-agent': 'minecraft-mcpl' }, signal: AbortSignal.timeout(10_000) });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const png = Buffer.from(await res.arrayBuffer());
+      const isPng = png.length > 24 && png.length < 65_536 && png.readUInt32BE(0) === 0x89504e47 && png.readUInt32BE(16) === 64;
+      if (!isPng) throw new Error('not a skin');
+      mkdirSync(SKINS_LOCAL, { recursive: true });
+      writeFileSync(file, png);
+      writeFileSync(mark, `${source.hash}\n`);
+      rmSync(other, { force: true });
+    } catch (e) {
+      this.skinHashes.delete(name);
+      this.log(`skin of ${name}:`, e?.message ?? e);
+    }
   }
 
   #eatIfHungry(bot) {

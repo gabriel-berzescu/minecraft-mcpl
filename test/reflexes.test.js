@@ -1,0 +1,83 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync, copyFileSync, utimesSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { NEUTRAL, mayStrike, outmatched, settlePassengers, skinSource } from '../src/reflexes.js';
+import { Textures } from '../src/see/textures.js';
+
+test('the body does not start a fight with what leaves it alone', () => {
+  const now = 100_000;
+  const none = new Map();
+  assert.ok(mayStrike({ id: 1, name: 'zombie' }, { now, provokedBy: none }), 'a zombie is always meant');
+  for (const name of NEUTRAL) assert.equal(mayStrike({ id: 2, name }, { now, provokedBy: none }), false, `${name} has done nothing`);
+  // the one that hit me, and only that one, and not for ever
+  const provokedBy = new Map([[7, now - 3_000]]);
+  assert.ok(mayStrike({ id: 7, name: 'piglin' }, { now, provokedBy }));
+  assert.equal(mayStrike({ id: 8, name: 'piglin' }, { now, provokedBy }), false, 'its neighbour did not');
+  assert.equal(mayStrike({ id: 7, name: 'piglin' }, { now: now + 60_000, provokedBy }), false, 'a minute later it is forgiven');
+});
+
+test('when to run: outnumbered, low, or shot at from out of reach', () => {
+  assert.equal(outmatched({ health: 20, armed: true, pressing: 0 }), false, 'nothing near, nothing to run from');
+  assert.equal(outmatched({ health: 20, armed: true, pressing: 1, around: 1 }), false, 'one zombie and an axe: fight');
+  assert.equal(outmatched({ health: 20, armed: false, pressing: 2, around: 2 }), true, 'two, and bare hands');
+  assert.equal(outmatched({ health: 8, armed: true, pressing: 1, around: 1 }), true, 'low is low, armed or not');
+  // the Nether, as it went: an axe, seven piglins about, arrows from eight blocks
+  assert.equal(outmatched({ health: 20, armed: true, pressing: 1, around: 7 }), true, 'an axe is not an answer to seven');
+  assert.equal(outmatched({ health: 12, armed: true, pressing: 0, around: 1, shot: true }), true, 'an archer cannot be hit back at');
+  assert.equal(outmatched({ health: 18, armed: true, pressing: 0, around: 1, shot: true }), false, 'one arrow is not yet a reason');
+});
+
+test('whoever got out of a boat is let go of, and the boat forgets them', () => {
+  const boat = { id: 14, name: 'birch_boat', passengers: [] };
+  const alex = { id: 30, username: 'Alex', vehicle: boat };
+  const sam = { id: 31, username: 'Sam', vehicle: boat };
+  boat.passengers.push(alex, sam);
+  const other = { id: 15, name: 'oak_boat', passengers: [] };
+  const mate = { id: 32, username: 'Mate', vehicle: other };
+  other.passengers.push(mate);
+  const entities = { 14: boat, 15: other, 30: alex, 31: sam, 32: mate };
+  // Sam steps out
+  assert.deepEqual(settlePassengers(entities, 14, [30]).map((e) => e.username), ['Sam']);
+  assert.equal(sam.vehicle, null);
+  assert.equal(alex.vehicle, boat);
+  assert.deepEqual(boat.passengers, [alex]);
+  assert.equal(mate.vehicle, other, 'another boat is not touched');
+  // everyone out
+  assert.deepEqual(settlePassengers(entities, 14, []).map((e) => e.username), ['Alex']);
+  assert.deepEqual(boat.passengers, []);
+  assert.deepEqual(settlePassengers(entities, 99, []), [], 'a boat I do not know of');
+});
+
+test('a skin is fetched from the game\'s texture store and from nowhere else', () => {
+  const hash = '5237c0e37c192e18110b6a6d621938705ff4dfdbea001aa0c0b69caaec4cb847';
+  assert.deepEqual(skinSource({ url: `http://textures.minecraft.net/texture/${hash}` }), { url: `https://textures.minecraft.net/texture/${hash}`, hash, slim: false });
+  assert.equal(skinSource({ url: `http://textures.minecraft.net/texture/${hash}`, model: 'slim' }).slim, true);
+  assert.equal(skinSource({ url: `http://example.com/texture/${hash}` }), null, 'another host');
+  assert.equal(skinSource({ url: `http://textures.minecraft.net.example.com/texture/${hash}` }), null, 'a host that only looks like it');
+  assert.equal(skinSource({ url: 'http://textures.minecraft.net/texture/../../etc/passwd' }), null, 'not a texture');
+  assert.equal(skinSource({ url: 'file:///C:/Windows/win.ini' }), null);
+  assert.equal(skinSource({ url: 'not an address' }), null);
+  assert.equal(skinSource(null), null);
+});
+
+test('the eyes find a skin that arrives late, and read it again when it changes', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'skins-'));
+  try {
+    const textures = new Textures(null);
+    assert.equal(textures.skin('Alex', [dir]), null, 'not there yet');
+    const mine = fileURLToPath(new URL('../skins/Anthropologos.png', import.meta.url));
+    copyFileSync(mine, join(dir, 'Alex.slim.png'));
+    const first = textures.skin('Alex', [dir]);
+    assert.ok(first && first.slim === true, 'found once the file is there, with the narrow arms its name says');
+    assert.equal(textures.skin('Alex', [dir]), first, 'the same file is not read twice');
+    utimesSync(join(dir, 'Alex.slim.png'), new Date(), new Date(Date.now() + 5000));
+    assert.notEqual(textures.skin('Alex', [dir]), first, 'a newer file is read again');
+    writeFileSync(join(dir, 'Sam.png'), 'not a picture');
+    assert.equal(textures.skin('Sam', [dir]), null, 'a file that is not a skin is no skin');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
