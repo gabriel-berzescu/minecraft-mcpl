@@ -321,9 +321,15 @@ export function buildTools({ body, events, getFace, config }) {
     },
     {
       name: 'board',
-      description: 'Get into the nearest boat within 6 m. The first one aboard steers; a second player can sit behind.',
+      description: 'Get into the nearest boat within 16 m, wading or swimming to it first if it lies farther than a step. The first one aboard steers; a second player can sit behind.',
       inputSchema: obj({}),
       async run() { return body.board(); },
+    },
+    {
+      name: 'launch',
+      description: 'Put a boat I carry on the water. I have to stand at the water\'s edge; the boat is set down on open water within reach.',
+      inputSchema: obj({}),
+      async run() { return body.launch(); },
     },
     {
       name: 'sail',

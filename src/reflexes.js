@@ -53,6 +53,32 @@ export function settlePassengers(entities, vehicleId, passengerIds) {
   return out;
 }
 
+/** A boat's hull, as the game has it: 1.375 wide, 0.5625 high. A player is 0.6 wide. */
+const HULL = { half: 1.375 / 2, height: 0.5625 };
+
+/**
+ * The deck under my feet, if I stand on a boat: the height its top holds me at, or null. To the
+ * game a boat is as solid as a block. The library's physics does not know it, so a body standing
+ * on one sinks into it, and the server refuses every such step and puts the body back: it can
+ * neither walk off nor fall off. Getting out of a boat far from any shore leaves me standing
+ * exactly there.
+ * @param entities the bot's own table of entities, by id
+ * @param feet my position { x, y, z }
+ */
+export function deckUnder(entities, feet) {
+  let deck = null;
+  for (const e of Object.values(entities)) {
+    if (!e?.position || !/_boat$|_raft$/.test(e.name ?? '')) continue;
+    const reach = HULL.half + 0.3;
+    if (Math.abs(e.position.x - feet.x) >= reach || Math.abs(e.position.z - feet.z) >= reach) continue;
+    const top = e.position.y + HULL.height;
+    // On it or a little into it, not swimming under it and not jumping over it.
+    if (feet.y > top + 0.1 || feet.y < top - 0.45) continue;
+    if (deck === null || top > deck) deck = top;
+  }
+  return deck;
+}
+
 /**
  * Where a player's skin may be fetched from: the address the server gave, if it is the game's own
  * texture store and nothing else. Returns { url, hash, slim } or null.

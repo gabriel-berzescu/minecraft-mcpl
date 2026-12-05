@@ -4,7 +4,7 @@ import { mkdtempSync, writeFileSync, copyFileSync, utimesSync, rmSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { NEUTRAL, mayStrike, outmatched, settlePassengers, skinSource } from '../src/reflexes.js';
+import { NEUTRAL, mayStrike, outmatched, settlePassengers, skinSource, deckUnder } from '../src/reflexes.js';
 import { Textures } from '../src/see/textures.js';
 
 test('the body does not start a fight with what leaves it alone', () => {
@@ -49,6 +49,19 @@ test('whoever got out of a boat is let go of, and the boat forgets them', () => 
   assert.deepEqual(settlePassengers(entities, 14, []).map((e) => e.username), ['Alex']);
   assert.deepEqual(boat.passengers, []);
   assert.deepEqual(settlePassengers(entities, 99, []), [], 'a boat I do not know of');
+});
+
+test('a boat holds whoever stands on it', () => {
+  // the numbers of the day it was learned: a boat afloat, and the body left standing on it
+  const entities = { 14: { id: 14, name: 'birch_boat', position: { x: -41.71, y: 62.523, z: -272.22 } }, 5: { id: 5, name: 'squid', position: { x: -41.7, y: 62.5, z: -272.2 } } };
+  const top = 62.523 + 0.5625;
+  assert.equal(deckUnder(entities, { x: -41.71, y: 63.123, z: -272.22 }), top, 'set down a little above the deck');
+  assert.equal(deckUnder(entities, { x: -41.46, y: 63.04, z: -272.12 }), top, 'sunk a little into it');
+  assert.equal(deckUnder(entities, { x: -40.9, y: 63.09, z: -272.9 }), top, 'at the gunwale, half a foot still on it');
+  assert.equal(deckUnder(entities, { x: -40.6, y: 63.09, z: -272.22 }), null, 'stepped off the side');
+  assert.equal(deckUnder(entities, { x: -41.71, y: 64.3, z: -272.22 }), null, 'in the air over it');
+  assert.equal(deckUnder(entities, { x: -41.71, y: 62.0, z: -272.22 }), null, 'swimming under it');
+  assert.equal(deckUnder({ 5: entities[5] }, { x: -41.7, y: 63.09, z: -272.2 }), null, 'a squid is no deck');
 });
 
 test('a skin is fetched from the game\'s texture store and from nowhere else', () => {

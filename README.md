@@ -103,7 +103,7 @@ once.
 | Imagining | `design` (a blueprint drawn as pictures, alone or laid into the world), `build_design` (the same blueprint, built) |
 | Talking | `say`, `whisper`, `command` |
 | Moving | `go_to` (a player, a kind of block, or coordinates), `follow`, `stop`, `pass_door` |
-| Boats | `board`, `sail`, `disembark` |
+| Boats | `launch`, `board`, `sail`, `disembark` |
 | Working | `collect`, `craft`, `place`, `build`, `chest`, `use_block` |
 | Living things | `shear`, `plant`, `attack` |
 | With others | `give` |
@@ -142,6 +142,23 @@ position to the server twenty times a second, steers for the mark, keeps water
 under the hull and turns along the shore when land is ahead. A second player
 can sit behind. Its first crossing was 530 blocks in 105 seconds, with a
 passenger who said it ran smoothly.
+
+Around the sailing: `board` goes to a boat up to 16 blocks off, by the way
+round if a quay or a tower stands between and straight through the water if
+not. `launch` puts a carried boat on the water; a hull is wider than a block,
+and where it would touch the shore the game refuses it and says nothing, so
+the body aims only at water that is open all round. A mark that stands on
+land (a tower, a house) is never reached, so `sail` ends when it is close and
+has got no nearer for four seconds. Getting out far from a shore leaves the
+body standing on the boat; see problem 14 below. A walk that starts in the
+water and finds no way has a hop onto a stone level with the surface to try;
+that one is written and has not yet been seen to fire.
+
+No leap of faith: the pathfinder counts a drop of any height as one cheap
+step when it sees water at the bottom. On the way down from a tower's gallery
+it went over the rail, twenty blocks, toward knee-deep water beside a stone
+collar, and the body kept 2 health of 20. Its legs now drop three blocks at
+most, water or not, and take the ladder.
 
 `run_js` runs JavaScript against the body, inside the server process, for
 whatever the other tools lack. On the first day the floor of the house, the
@@ -520,6 +537,12 @@ Use it only on a server that is yours.
     where they are and you are told where they got in, or where the boat was
     left. The body listens to the same packet and lets them go, and carries
     riders along when their vehicle moves.
+14. **A boat is solid.** To the game a boat holds whoever stands on it, like
+    a block. The library's physics knows only blocks, so a body standing on a
+    boat sinks into it, the server refuses the step and puts it back, ten
+    times a second, and it can neither walk off nor fall off. After each tick
+    of the library's physics the body looks for a hull under its feet and
+    stands on it.
 
 ## What is not there yet
 
@@ -530,9 +553,11 @@ Use it only on a server that is yours.
   shown, and that has not been tried. The bell does the job without it.
 - `eat`, `attack` and `use_block` are written but have not been played with.
   (Dying has, by now.)
-- No tool puts a boat on the water or climbs out of the sea onto a ledge, and
-  the body's legs do not know that an open hatch over a ladder is a rung.
-  All three are done by hand through `run_js` when they come up.
+- The body's legs do not know that an open hatch over a ladder is a rung;
+  that climb is done by hand through `run_js`. At the top of a ladder they
+  let go as soon as they are "near enough" and slide back down, unless the
+  walk is asked for the exact block.
+- No tool picks up what lies on the ground; walking over it does.
 - In pictures the body's eyes draw no armour.
 - Gathering for a design. `build_design` wants every item in the inventory
   first; working out what to mine, smelt and craft for a bill of materials,

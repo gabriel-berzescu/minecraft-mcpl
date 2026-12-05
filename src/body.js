@@ -11,7 +11,7 @@ import { mkdirSync, existsSync, writeFileSync, readFileSync, rmSync } from 'node
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { whereFrom, xyz, clock, isHostile } from './look.js';
-import { mayStrike, outmatched, settlePassengers, skinSource } from './reflexes.js';
+import { mayStrike, outmatched, settlePassengers, skinSource, deckUnder } from './reflexes.js';
 
 const { pathfinder, Movements, goals } = pathfinderPkg;
 // Where other players' skins are kept for the eyes (not in git), and the project's own.
@@ -278,6 +278,16 @@ export class Body {
     // Riders: the library never lets go of one who got out, and never moves one who is carried.
     bot._client.on('set_passengers', (packet) => {
       try { settlePassengers(bot.entities, packet.entityId, packet.passengers ?? []); } catch { /* keep going */ }
+    });
+    // A boat holds whoever stands on it. This runs after the library has moved me for this tick
+    // and before it tells the server where I am.
+    bot.on('physicsTick', () => {
+      if (bot.vehicle || bot.entity.velocity.y > 0) return;
+      const deck = deckUnder(bot.entities, bot.entity.position);
+      if (deck === null) return;
+      bot.entity.position.y = deck;
+      bot.entity.velocity.y = 0;
+      bot.entity.onGround = true;
     });
     bot.on('entityMoved', (vehicle) => {
       if (!vehicle?.passengers?.length) return;
@@ -849,6 +859,12 @@ export class Body {
     // it on, a path through a door is searched for until it times out. Off,
     // the search fails quickly, and #walkTo passes the door by hand.
     m.canOpenDoors = false;
+    // No leap of faith. The planner counts a drop of any height as one cheap step when it sees
+    // water at the bottom, and on 2026-12-05 it took the short way down from a tower's gallery:
+    // over the rail, twenty blocks, towards knee-deep water beside a stone collar. It cost 18 of
+    // 20 health; on another difficulty that is a death. Three blocks is the most that does not hurt.
+    m.infiniteLiquidDropdownDistance = false;
+    m.maxDropDown = 3;
     if (!build) m.scafoldingBlocks = [];
     if (dig) {
       // Digging a way through is for the ground, never for what someone
@@ -1740,6 +1756,7 @@ export class Body {
   async #walkTo(job, goal, dest) {
     const bot = this.bot;
     const tried = new Set();
+    let swam = false;
     // The door by me (I may be shut in) and the door by where I am going (it
     // may be shut in), each at most once.
     const doors = () => {
@@ -1754,6 +1771,12 @@ export class Body {
         return;
       } catch (e) {
         if (job.cancelled || attempt >= 3 || !dest) throw e;
+        // In the water with no way found: the pathfinder will not plan the hop a swimmer makes
+        // onto a stone level with the surface. Make it by hand, once, and walk on from there.
+        if (!swam && bot.entity.isInWater) {
+          swam = true;
+          if (await this.#ashore(job, bot, dest)) continue;
+        }
         const candidates = doors();
         let passed = false;
         this.log(`walk found no way (${e?.name ?? ''} ${e?.message ?? e}); doors to try: ${candidates.map((d) => xyz(d.lower)).join(', ') || 'none'}`);
@@ -1773,6 +1796,50 @@ export class Body {
     }
   }
 
+  /**
+   * Out of the water by hand: to the nearest stone whose top lies at the water line (a beach, a
+   * landing stone), on the side I am going, and up onto it. True when I stand on ground.
+   * A ledge a whole block above the sea cannot be climbed by anyone, and is not tried.
+   */
+  async #ashore(job, bot, toward) {
+    const me = bot.entity.position;
+    const name = (x, y, z) => bot.blockAt(new Vec3(x, y, z), false)?.name;
+    const solid = (x, y, z) => bot.blockAt(new Vec3(x, y, z), false)?.boundingBox === 'block';
+    const open = (x, y, z) => { const b = bot.blockAt(new Vec3(x, y, z), false); return !!b && b.boundingBox !== 'block' && b.name !== 'water' && b.name !== 'lava'; };
+    // the course the water's surface lies in, in my own column
+    let wy = Math.floor(me.y + 0.2);
+    while (name(Math.floor(me.x), wy + 1, Math.floor(me.z)) === 'water') wy++;
+    if (name(Math.floor(me.x), wy, Math.floor(me.z)) !== 'water') wy--;
+    if (name(Math.floor(me.x), wy, Math.floor(me.z)) !== 'water') return false;
+    let best = null;
+    for (let dx = -5; dx <= 5; dx++) {
+      for (let dz = -5; dz <= 5; dz++) {
+        const x = Math.floor(me.x) + dx, z = Math.floor(me.z) + dz;
+        if (!solid(x, wy, z) || !open(x, wy + 1, z) || !open(x, wy + 2, z)) continue;
+        const wet = [[1, 0], [-1, 0], [0, 1], [0, -1]].some(([ax, az]) => name(x + ax, wy, z + az) === 'water' && open(x + ax, wy + 1, z + az));
+        if (!wet) continue;
+        const cost = Math.hypot(x + 0.5 - me.x, z + 0.5 - me.z) + (toward ? 0.5 * Math.hypot(x + 0.5 - toward.x, z + 0.5 - toward.z) : 0);
+        if (!best || cost < best.cost) best = { x: x + 0.5, z: z + 0.5, cost };
+      }
+    }
+    if (!best) return false;
+    const end = Date.now() + 7000;
+    try {
+      while (Date.now() < end) {
+        this.#check(job);
+        const p = bot.entity.position;
+        if (bot.entity.onGround && !bot.entity.isInWater && p.y >= wy + 0.95) return true;
+        await bot.lookAt(new Vec3(best.x, p.y + 1.62, best.z), true);
+        bot.setControlState('forward', true);
+        bot.setControlState('jump', true);
+        await sleep(50);
+      }
+    } finally {
+      bot.clearControlStates();
+    }
+    return bot.entity.onGround && !bot.entity.isInWater;
+  }
+
   // ---------------------------------------------------------------- boats
 
   // mineflayer cannot drive a boat: on this version the driver's client is
@@ -1782,20 +1849,96 @@ export class Body {
   // hull and turning along the shore when land is ahead. First sailed
   // 2026-12-01: 530 blocks of sea in 105 s with a passenger aboard.
 
-  /** Get into the nearest boat within 6 m. The first aboard is the one who steers. */
+  /**
+   * Get into the nearest boat within 16 m. The game lets a player step in from about three
+   * blocks, so from farther off the body wades or swims to it first. The first aboard steers.
+   */
   async board() {
     const bot = this.need();
     if (bot.vehicle) return `I am already in the ${bot.vehicle.name}.`;
     const me = bot.entity.position;
     const boat = Object.values(bot.entities)
-      .filter((e) => /_boat$|_raft$/.test(e.name ?? '') && e.position && e.position.distanceTo(me) <= 6)
+      .filter((e) => /_boat$|_raft$/.test(e.name ?? '') && e.position && e.position.distanceTo(me) <= 16)
       .sort((a, b) => a.position.distanceTo(me) - b.position.distanceTo(me))[0];
-    if (!boat) throw new Error('I see no boat within 6 m.');
+    if (!boat) throw new Error('I see no boat within 16 m.');
+    if ((boat.passengers ?? []).length >= 2) throw new Error(`The ${boat.name} at ${xyz(boat.position)} is full.`);
+    this.cancelJob();
+    const far = () => bot.entity.position.distanceTo(boat.position);
+    if (far() > 2.6) {
+      // The way round first (a quay or a tower may stand between us), on legs that can swim.
+      try {
+        bot.pathfinder.setMovements(this.#movements({}));
+        await Promise.race([
+          bot.pathfinder.goto(new goals.GoalNear(boat.position.x, boat.position.y, boat.position.z, 2)),
+          sleep(15000).then(() => { throw new Error('too slow'); }),
+        ]);
+      } catch { /* no way found: straight at it, below */ }
+      try { bot.pathfinder.setGoal(null); } catch { /* no goal */ }
+    }
+    if (far() > 2.6) {
+      const end = Date.now() + 9000;
+      try {
+        while (Date.now() < end && far() > 2.4 && boat.isValid !== false) {
+          await bot.lookAt(new Vec3(boat.position.x, bot.entity.position.y + 1.62, boat.position.z), true);
+          bot.setControlState('forward', true);
+          bot.setControlState('jump', bot.entity.isInWater || bot.entity.isCollidedHorizontally);
+          await sleep(50);
+        }
+      } finally {
+        bot.clearControlStates();
+      }
+    }
+    if (far() > 3.4) throw new Error(`I could not get to the ${boat.name}: it is ${Math.round(far())} m away at ${xyz(boat.position)}, and something is in the way.`);
+    await bot.lookAt(boat.position.offset(0, 0.3, 0), true).catch(() => {});
     bot.mount(boat);
-    if (!(await until(() => !!bot.vehicle, 2500))) throw new Error('I could not get into the boat (it may be full).');
+    if (!(await until(() => !!bot.vehicle, 2500))) throw new Error(`I could not get into the ${boat.name} at ${xyz(boat.position)}, from ${far().toFixed(1)} m.`);
     const first = (boat.passengers ?? [])[0];
     const steering = !first || first === bot.entity || first.id === bot.entity.id;
     return `I am in the ${boat.name} at ${xyz(boat.position)}${steering ? ', at the helm' : ', as a passenger: someone else is steering'}.`;
+  }
+
+  /**
+   * Put a boat I carry on the water. A boat is not a block: it is launched by using the item
+   * while looking at water within reach, so the body looks for open water close by (not under
+   * its own feet), turns to it and uses the item.
+   */
+  async launch() {
+    const bot = this.need();
+    const item = bot.inventory.items().find((it) => /_boat$|_raft$/.test(it.name));
+    if (!item) throw new Error('I carry no boat.');
+    const eye = bot.entity.position.offset(0, 1.62, 0);
+    const at = (x, y, z) => bot.blockAt(new Vec3(x, y, z), false);
+    const base = bot.entity.position.floored();
+    let best = null;
+    for (let dx = -4; dx <= 4; dx++) for (let dz = -4; dz <= 4; dz++) for (let dy = -3; dy <= 0; dy++) {
+      const x = base.x + dx, y = base.y + dy, z = base.z + dz;
+      if (at(x, y, z)?.name !== 'water' || at(x, y + 1, z)?.name !== 'air') continue;
+      const spot = new Vec3(x + 0.5, y + 0.9, z + 0.5);
+      const d = spot.distanceTo(eye);
+      if (d > 4.2 || Math.hypot(spot.x - eye.x, spot.z - eye.z) < 1.8) continue;
+      // A hull is wider than a block. Where it would touch the shore the game refuses it and
+      // says nothing, so the water has to be open all round the block I aim at.
+      let open = true;
+      for (let ax = -1; ax <= 1 && open; ax++) for (let az = -1; az <= 1 && open; az++) {
+        const level = at(x + ax, y, z + az);
+        const over = at(x + ax, y + 1, z + az);
+        if (!level || (level.name !== 'water' && level.boundingBox !== 'empty') || (over && over.boundingBox !== 'empty')) open = false;
+      }
+      if (!open) continue;
+      if (!best || d < best.d) best = { spot, d };
+    }
+    if (!best) throw new Error('I see no water within reach that is open all round, three blocks by three, to put a boat on. I have to stand at the very edge, or in the shallows.');
+    const boats = () => Object.values(bot.entities).filter((e) => /_boat$|_raft$/.test(e.name ?? ''));
+    const before = new Set(boats().map((e) => e.id));
+    await bot.equip(item, 'hand');
+    await bot.lookAt(best.spot, true);
+    await sleep(250);
+    bot.activateItem();
+    let made = null;
+    await until(() => { made = boats().find((e) => !before.has(e.id) && e.position.distanceTo(best.spot) < 3) ?? null; return !!made; }, 2000);
+    try { bot.deactivateItem(); } catch { /* nothing held down */ }
+    if (!made) throw new Error(`I used the ${item.name} on the water at ${xyz(best.spot)}, and no boat appeared.`);
+    return `The ${made.name} is on the water at ${xyz(made.position)}.`;
   }
 
   /** Steer the boat I am in to x z, over water. Ends at the mark or where land stops it. */
@@ -1832,6 +1975,8 @@ export class Body {
       let side = 1;
       let waited = 0;
       let blocked = 0;
+      let best = Infinity;
+      let bestAt = Date.now();
       const started = Date.now();
       try {
         for (;;) {
@@ -1839,6 +1984,10 @@ export class Body {
           if (!bot.vehicle) throw new Error(`I am no longer in the boat, at ${Math.floor(px)} ${Math.floor(pz)}.`);
           const left = Math.hypot(tx - px, tz - pz);
           if (left < 3) break;
+          // A mark that stands on land (a tower, a quay) is never reached, and there is always
+          // open water behind me to turn into: close by and no nearer for a while is arrived.
+          if (left < best - 0.5) { best = left; bestAt = Date.now(); }
+          else if (left < 16 && Date.now() - bestAt > 4000) break;
           const want = Math.atan2(tz - pz, tx - px);
           let a = null;
           let unknown = false;
