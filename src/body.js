@@ -18,6 +18,8 @@ const { pathfinder, Movements, goals } = pathfinderPkg;
 const SKINS_LOCAL = fileURLToPath(new URL('../local/skins/', import.meta.url));
 const SKINS_OWN = fileURLToPath(new URL('../skins/', import.meta.url));
 const Vec3 = vec3Pkg.Vec3 ?? vec3Pkg;
+// What the body opens by hand, steps through and closes behind itself.
+const DOORWAY = /_door$|_fence_gate$/;
 
 export { goals, Vec3 };
 
@@ -1026,7 +1028,23 @@ export class Body {
     const bot = this.bot;
     const left = () => Math.hypot(x - bot.entity.position.x, z - bot.entity.position.z);
     let fails = 0;
+    const tried = new Set();
     for (let leg = 0; leg < 400 && left() > within; leg++) {
+      // Two legs with no headway: I may be shut in. A long way that starts behind a door or
+      // inside a fence used to end right here, without the door being tried.
+      if (fails === 2 || fails === 4) {
+        for (const door of this.#doorways(bot, null, tried)) {
+          try {
+            await this.#throughDoor(job, bot, door, { think: 3000 });
+            tried.add(door.lower.toString());
+            fails = 0;
+            break;
+          } catch (e) {
+            if (job.cancelled) throw e;
+            this.log(`on a long way, the ${door.name} at ${xyz(door.lower)}: ${e?.message ?? e}`);
+          }
+        }
+      }
       this.#check(job);
       const p = bot.entity.position;
       const step = Math.min(44, left());
@@ -1695,9 +1713,11 @@ export class Body {
 
   // ---------------------------------------------------------------- doors
 
+  // A fence gate is a door one block high: it opens by hand, is passed along the way it faces,
+  // and is closed behind me the same way. (A trapdoor is neither.)
   #doorAt(bot, pos) {
     const b = bot.blockAt(pos, true);
-    if (!b || !/_door$/.test(b.name)) return null;
+    if (!b || !DOORWAY.test(b.name)) return null;
     const props = b.getProperties?.() ?? {};
     const lower = props.half === 'upper' ? pos.offset(0, -1, 0) : pos.clone();
     return { name: b.name, lower, props };
@@ -1708,17 +1728,43 @@ export class Body {
     return p.open === true || p.open === 'true';
   }
 
-  #nearestDoor(bot, from, radius = 12) {
-    const ids = Object.values(bot.registry.blocksByName).filter((b) => /_door$/.test(b.name)).map((b) => b.id);
-    const found = bot.findBlocks({ matching: ids, point: from, maxDistance: radius, count: 16 });
+  /**
+   * The nearest door or gate to a point. `only` narrows it to 'door' or 'gate'; `skip` holds the
+   * ones already tried (their lower block, as a string).
+   */
+  #nearestDoor(bot, from, radius = 12, { skip = null, only = null } = {}) {
+    const ids = Object.values(bot.registry.blocksByName).filter((b) => DOORWAY.test(b.name)).map((b) => b.id);
+    const found = bot.findBlocks({ matching: ids, point: from, maxDistance: radius, count: 48 });
     let best = null;
     for (const p of found) {
       const door = this.#doorAt(bot, p);
-      if (!door) continue;
+      if (!door || skip?.has(door.lower.toString())) continue;
+      if (only && (only === 'gate') !== /_gate$/.test(door.name)) continue;
       const d = door.lower.distanceTo(from);
       if (!best || d < best.d) best = { ...door, d };
     }
     return best;
+  }
+
+  /**
+   * The doors and gates worth trying when a walk finds no way: by me and by where I am going, a
+   * door within a house's reach and a gate within a field's, the nearest to me first. Nearest in
+   * a straight line is not the one I can get to (outside a fence, a cottage door behind it is
+   * nearer than the gate), so each is tried in turn and a wrong one is given up quickly.
+   */
+  #doorways(bot, dest, skip, { shutIn = true } = {}) {
+    const here = bot.entity.position;
+    return [
+      // A door beside me matters only if I am shut in. Out in the open it is somebody's house,
+      // or my own lighthouse: on the first try the body walked into that and closed the door.
+      shutIn && this.#nearestDoor(bot, here, 12, { skip, only: 'door' }),
+      this.#nearestDoor(bot, here, 40, { skip, only: 'gate' }),
+      dest && this.#nearestDoor(bot, dest, 12, { skip, only: 'door' }),
+      dest && this.#nearestDoor(bot, dest, 40, { skip, only: 'gate' }),
+    ]
+      .filter(Boolean)
+      .filter((d, i, all) => all.findIndex((o) => o.lower.equals(d.lower)) === i)
+      .sort((a, b) => a.lower.distanceTo(here) - b.lower.distanceTo(here));
   }
 
   /** Small steps straight at a point, by hand: for the two blocks of a doorway the pathfinder cannot do. */
@@ -1749,7 +1795,7 @@ export class Body {
   // Through a door: walk to my side of it, open it, step through, close it
   // behind me. mineflayer-pathfinder cannot pass doors on this version, so
   // walks that end in "no way" try this once by themselves (see #walkTo).
-  async #throughDoor(job, bot, door) {
+  async #throughDoor(job, bot, door, { think = 8000 } = {}) {
     if (/^iron_/.test(door.name)) throw new Error(`The ${door.name} at ${xyz(door.lower)} does not open by hand.`);
     const facing = door.props.facing;
     const alongX = facing === 'east' || facing === 'west';
@@ -1765,7 +1811,7 @@ export class Body {
       if (off(side) > 1.2) {
         try {
           // One search, no second tries, but long enough for a door a field away.
-          await this.#walk(job, new goals.GoalNear(side.x, side.y, side.z, 1), { patient: false, think: 8000 });
+          await this.#walk(job, new goals.GoalNear(side.x, side.y, side.z, 1), { patient: false, think });
         } catch (e) {
           if (job.cancelled) throw e;
           continue;
@@ -1823,27 +1869,25 @@ export class Body {
     }, { kind: 'walk' });
   }
 
-  // A walk that may meet a door. When the pathfinder finds no way, the door
-  // that lies best between me and where I am going is passed by hand, and the
-  // walk is tried again. Twice at most: in, or out and in.
+  // A walk that may meet a door or a gate. When the pathfinder finds no way, the one that lies
+  // nearest is passed by hand, and the walk is tried again. From a cottage inside a fenced field
+  // to a bed in another house that is three of them: door, gate, door.
   async #walkTo(job, goal, dest) {
     const bot = this.bot;
     const tried = new Set();
     let swam = false;
-    // The door by me (I may be shut in) and the door by where I am going (it
-    // may be shut in), each at most once.
-    const doors = () => {
-      if (!dest) return [];
-      return [this.#nearestDoor(bot, bot.entity.position, 12), this.#nearestDoor(bot, dest, 12)]
-        .filter((d) => d && !tried.has(d.lower.toString()))
-        .filter((d, i, all) => all.findIndex((o) => o.lower.equals(d.lower)) === i);
-    };
+    // The nearest untried one by me (I may be shut in) and by where I am going (it may be shut
+    // in), each at most once. A gate is looked for across a whole field.
+    // Shut in: the walk that failed took me nowhere. Then the door beside me counts.
+    let from = bot.entity.position.clone();
+    const doors = () => (dest ? this.#doorways(bot, dest, tried, { shutIn: bot.entity.position.distanceTo(from) < 3 }) : []);
     for (let attempt = 0; ; attempt++) {
+      from = bot.entity.position.clone();
       try {
         await this.#walk(job, goal, { patient: doors().length === 0 });
         return;
       } catch (e) {
-        if (job.cancelled || attempt >= 3 || !dest) throw e;
+        if (job.cancelled || attempt >= 5 || !dest) throw e;
         // In the water with no way found: the pathfinder will not plan the hop a swimmer makes
         // onto a stone level with the surface. Make it by hand, once, and walk on from there.
         if (!swam && bot.entity.isInWater) {
@@ -1854,9 +1898,11 @@ export class Body {
         let passed = false;
         this.log(`walk found no way (${e?.name ?? ''} ${e?.message ?? e}); doors to try: ${candidates.map((d) => xyz(d.lower)).join(', ') || 'none'}`);
         for (const door of candidates) {
-          tried.add(door.lower.toString());
           try {
-            await this.#throughDoor(job, bot, door);
+            await this.#throughDoor(job, bot, door, { think: 3000 });
+            // Only one I have been through is done with: one I could not reach from here (a
+            // cottage door seen through a fence) may be the very one I need after the gate.
+            tried.add(door.lower.toString());
             passed = true;
             break;
           } catch (doorError) {

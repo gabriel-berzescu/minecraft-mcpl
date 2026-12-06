@@ -139,6 +139,14 @@ One thing to watch: filling a hole from inside it can close the body in.
 Doors are passed by hand: the body walks to its side, opens the door, steps
 through and closes it. Any walk that finds no way tries the nearest door by
 itself, so "go to my bed" from the top of a tower next door is one call.
+Fence gates are doors too, one block high. From a cottage inside a fenced
+field to a bed in another house is door, gate, door, and one call. Which one
+to try is not the nearest in a straight line: outside a fence, the cottage
+door behind it is nearer than the gate, and out in the open the nearest door
+is somebody's house. So a door beside the body counts only when the walk that
+failed took it nowhere (it is shut in), a gate counts across a whole field,
+each is tried in turn, a wrong one is given up after three seconds, and only
+one it has been through is crossed off.
 
 A long way is walked in legs of about forty blocks, since the pathfinder
 cannot plan hundreds of blocks in one search.
@@ -495,6 +503,19 @@ node scripts/rcon.js "time set day" "whitelist add Anthropologos"
 
 Use it only on a server that is yours.
 
+A play session begins and ends the same way every time, so that is one line
+each (Windows, PowerShell):
+
+```
+scripts\play.ps1 start     # start it if it is not up, wait until it listens, print the addresses
+scripts\play.ps1 status    # is it up, who is in, the addresses
+scripts\play.ps1 stop      # save the world and stop; refuses while someone is in, unless -Force
+```
+
+`start` prints the address for the computer itself and the one to give the
+others on the same network. That one is read fresh each time: it changes
+whenever the computer changes network, and it did three times in two days.
+
 ## Library problems found on Paper 1.21.11, and what the body does
 
 1. **Body width.** prismarine-physics uses a half-width of 0.3. The real
@@ -576,9 +597,13 @@ Use it only on a server that is yours.
   (Dying has, by now.)
 - The body's legs do not know that an open hatch over a ladder is a rung;
   that climb is done by hand through `run_js`.
-- From behind a closed door, a walk of more than about fifty blocks gives up
-  without trying the door, and `build` calls every cell out of reach. Going
-  through the door first (`pass_door`) mends both.
+- From behind a closed door `build` calls every cell out of reach. Going
+  through the door first (`pass_door`) mends it.
+- When the pockets are full nothing more is picked up, and `collect` only
+  says "picked up: nothing yet".
+- `build` wants dirt for its scaffolding even when spare cobblestone is
+  carried, and `craft` does not know that charcoal will do where a recipe
+  names coal.
 - `collect` leaves the tops of some trees hanging when it cannot climb to
   them, and says which.
 - In pictures the body's eyes draw no armour.

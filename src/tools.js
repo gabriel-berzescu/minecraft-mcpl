@@ -327,8 +327,8 @@ export function buildTools({ body, events, getFace, config }) {
     },
     {
       name: 'pass_door',
-      description: 'Go through a door: the nearest one within 16 m, or the one at x y z. Opens it, steps through, closes it behind me. Walks that find no way try the nearest door by themselves, so this is for when I just want to be on the other side.',
-      inputSchema: obj({ x: num('X of the door.'), y: num('Y.'), z: num('Z.') }),
+      description: 'Go through a door or a fence gate: the nearest one within 16 m, or the one at x y z. Opens it, steps through, closes it behind me. Walks that find no way try the nearest door or gate by themselves, so this is for when I just want to be on the other side.',
+      inputSchema: obj({ x: num('X of the door or gate.'), y: num('Y.'), z: num('Z.') }),
       async run(a) { return settle(body.passDoor(a.x, a.y, a.z), 12_000); },
     },
     {
