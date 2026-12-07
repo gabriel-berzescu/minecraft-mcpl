@@ -595,6 +595,13 @@ whenever the computer changes network, and it did three times in two days.
     "but you are still in bed, that is how I see you". The body sends the
     right number itself and does not start anything until the server has
     let it up.
+16. **Two maps are one item.** When a window closes, the library copies the
+    pockets back only where an item differs, and it compares kind, count
+    and the old-style tag: what an item has carried since 1.20.5 (its
+    components) is not looked at. A map taken out of a cartography table
+    has a new number and is otherwise the same, so the pockets went on
+    holding the old map, and the body read the wrong sheet. The body sets
+    such slots right itself when a window closes.
 
 ## What is not there yet
 

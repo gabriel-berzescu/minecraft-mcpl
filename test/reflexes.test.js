@@ -4,7 +4,7 @@ import { mkdtempSync, writeFileSync, copyFileSync, utimesSync, rmSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { NEUTRAL, mayStrike, outmatched, settlePassengers, skinSource, deckUnder } from '../src/reflexes.js';
+import { NEUTRAL, mayStrike, outmatched, settlePassengers, skinSource, deckUnder, staleAfterClose } from '../src/reflexes.js';
 import { Textures } from '../src/see/textures.js';
 
 test('the body does not start a fight with what leaves it alone', () => {
@@ -93,4 +93,26 @@ test('the eyes find a skin that arrives late, and read it again when it changes'
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('a map with a new number is a new item, though the library cannot tell', () => {
+  const map = (id, extra = {}) => ({ type: 1104, count: 1, name: 'filled_map', components: [{ type: 'map_id', data: id }], ...extra });
+  const paper = (count) => ({ type: 900, count, name: 'paper', components: [] });
+  // A window with three slots of its own (a cartography table), then the pockets: 3..38.
+  const window = { inventoryStart: 3, inventoryEnd: 39, slots: new Array(39).fill(null) };
+  const inventory = { inventoryStart: 9, slots: new Array(46).fill(null) };
+  // Pocket slot 36 is window slot 30. The table gave back map 5 where map 3 had been.
+  window.slots[30] = map(5);
+  inventory.slots[36] = map(3);
+  // Paper went from 3 to 1: the library sees a count, so that one is not mine to mend.
+  window.slots[31] = paper(1);
+  inventory.slots[37] = paper(3);
+  // Something that did not change at all.
+  window.slots[32] = map(9);
+  inventory.slots[38] = map(9);
+  // A slot the library fills or empties by itself.
+  window.slots[33] = map(7);
+  const stale = staleAfterClose(window, inventory);
+  assert.deepEqual(stale.map((s) => [s.slot, s.item.components[0].data]), [[36, 5]]);
+  assert.deepEqual(staleAfterClose({ inventoryStart: 3, inventoryEnd: 39, slots: new Array(39).fill(null) }, inventory), []);
 });

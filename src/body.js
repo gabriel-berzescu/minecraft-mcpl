@@ -11,7 +11,7 @@ import { mkdirSync, existsSync, writeFileSync, readFileSync, rmSync } from 'node
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { whereFrom, xyz, clock, isHostile } from './look.js';
-import { mayStrike, outmatched, settlePassengers, skinSource, deckUnder } from './reflexes.js';
+import { mayStrike, outmatched, settlePassengers, skinSource, deckUnder, staleAfterClose } from './reflexes.js';
 import { Maps } from './maps.js';
 
 const { pathfinder, Movements, goals } = pathfinderPkg;
@@ -279,6 +279,13 @@ export class Body {
         if (this.provokedBy.size > 64) for (const [id, at] of this.provokedBy) if (now - at > 60_000) this.provokedBy.delete(id);
         this.lastAttacker = { id: by.id, name: by.username ?? by.name ?? 'something', player: by.type === 'player', at: now };
       } catch { /* a blow I cannot read is still a blow; the health reading tells of it */ }
+    });
+    // When a window closes, the library keeps an old item in my pockets if the new one differs
+    // only in what it carries (a map with a new number). Set those right.
+    bot.on('windowClose', (window) => {
+      try {
+        for (const { slot, item } of staleAfterClose(window, bot.inventory)) { item.slot = slot; bot.inventory.updateSlot(slot, item); }
+      } catch { /* the pockets stay as the library left them */ }
     });
     // Maps I carry: the server sends each sheet whole, then what changed on it.
     bot._client.on('map', (packet) => {

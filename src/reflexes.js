@@ -80,6 +80,28 @@ export function deckUnder(entities, feet) {
 }
 
 /**
+ * Pockets the library leaves stale when a window closes. It copies the window's lower part back
+ * into the inventory only where the two items differ, and to it two items are the same when
+ * their kind, count and old-style tag are: what an item carries since 1.20.5 (its components) is
+ * not looked at. A map taken out of a cartography table has a new number and nothing else new,
+ * so the pockets kept the old map. Returns the slots to set right, as { slot, item }.
+ * @param window    the window that closed: { slots, inventoryStart, inventoryEnd }
+ * @param inventory the bot's own inventory window: { slots, inventoryStart }
+ */
+export function staleAfterClose(window, inventory) {
+  const offset = window.inventoryStart - inventory.inventoryStart;
+  const stale = [];
+  for (let i = window.inventoryStart; i < window.inventoryEnd; i++) {
+    const item = window.slots[i];
+    const slot = i - offset;
+    const mine = inventory.slots[slot];
+    if (!item || !mine || item.type !== mine.type || item.count !== mine.count) continue; // the library sees these
+    if (JSON.stringify(item.components ?? null) !== JSON.stringify(mine.components ?? null)) stale.push({ slot, item });
+  }
+  return stale;
+}
+
+/**
  * Where a player's skin may be fetched from: the address the server gave, if it is the game's own
  * texture store and nothing else. Returns { url, hash, slim } or null.
  */
