@@ -7,7 +7,7 @@ import { formatEvents } from './events.js';
 import { goals, Vec3 } from './body.js';
 import { makeBuildTool, buildBlueprint } from './build.js';
 import { flyBlueprint } from './wings.js';
-import { takePicture, pictureDesign } from './sight.js';
+import { takePicture, pictureDesign, readMap } from './sight.js';
 import { designNames, loadDesign } from './designs.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -94,6 +94,15 @@ export function buildTools({ body, events, getFace, config }) {
       async run(a) {
         const shot = await takePicture(body.need(), a);
         return { text: shot.text, images: [shot.png] };
+      },
+    },
+    {
+      name: 'read_map',
+      description: 'Read a map I carry (the one in my hand first): a picture of the sheet with north up and my marker on it, its scale, which part of the world it shows, and how much of it is drawn. A map draws itself only while I hold it (equip filled_map), about 128 blocks around me.',
+      inputSchema: obj({}),
+      async run() {
+        const read = await readMap(body.need(), body.maps);
+        return { text: read.text, images: [read.png] };
       },
     },
     {

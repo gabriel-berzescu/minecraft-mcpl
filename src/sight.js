@@ -12,6 +12,7 @@ import { gatherScene, lookVector } from './scene.js';
 import { loadDesign, orbit, describePlan } from './designs.js';
 import { Vec3 } from './body.js';
 import { facing, xyz, clock } from './look.js';
+import { locate, drawSheet, describeSheet } from './maps.js';
 
 const HERE = fileURLToPath(new URL('..', import.meta.url));
 const SHOTS = join(HERE, 'local', 'shots');
@@ -203,4 +204,36 @@ export async function takePicture(bot, { toward, pitch, view = 'eyes', spyglass 
   if (shot.textures === false) lines.push('Drawn in flat colours: the game textures are not extracted yet (node scripts/assets.js, once).');
   lines.push(`${shot.width}x${shot.height}, drawn in ${Math.round(shot.ms)} ms. Saved as ${file}`);
   return { text: lines.join('\n'), png: shot.png, file };
+}
+
+/**
+ * Read a map I carry: the one in my hand, else in my other hand, else the first in my pockets.
+ * @param bot    the mineflayer bot
+ * @param maps   the sheets the server has sent (src/maps.js)
+ * @returns      { text, png, file }
+ */
+export async function readMap(bot, maps) {
+  const offHand = bot.inventory.slots[45];
+  const carried = [...new Set([bot.heldItem, offHand, ...bot.inventory.items()])].filter((i) => i?.name === 'filled_map');
+  if (!carried.length) throw new Error('I carry no map. (An empty map becomes one when it is used; a map in a frame is not in my hands.)');
+  const item = carried[0];
+  const id = (item.components ?? []).find((c) => c.type === 'map_id')?.data;
+  if (!Number.isInteger(id)) throw new Error('This map has no number I can read.');
+  // The server sends a carried map's sheet within a tick or two of it entering my pockets.
+  for (let i = 0; i < 20 && !maps.get(id)?.whole; i++) await sleep(100);
+  const sheet = maps.get(id);
+  if (!sheet) throw new Error(`The server has not shown me map ${id} yet. Holding it for a moment helps.`);
+
+  const holding = item === bot.heldItem || item === offHand;
+  const found = locate(sheet, bot.entity.position);
+  const picture = drawSheet(sheet, { zoom: 4, me: found?.marker ?? null });
+  const { encodePng } = await import('./see/png.js');
+  const png = await encodePng(picture.width, picture.height, picture.rgba);
+  const file = save(png, `map-${id}`);
+
+  const lines = [describeSheet(sheet, { bounds: found?.bounds ?? null, holding })];
+  if (found) lines.push(`My marker is the orange dot. I am at ${xyz(bot.entity.position)}.`);
+  if (carried.length > 1) lines.push(`I carry ${carried.length} maps; this is the one ${holding ? 'in my hand' : 'first in my pockets'}.`);
+  lines.push(`${picture.width}x${picture.height}, each map pixel 4 across. Saved as ${file}`);
+  return { text: lines.join('\n'), png, file };
 }

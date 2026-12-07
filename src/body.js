@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { whereFrom, xyz, clock, isHostile } from './look.js';
 import { mayStrike, outmatched, settlePassengers, skinSource, deckUnder } from './reflexes.js';
+import { Maps } from './maps.js';
 
 const { pathfinder, Movements, goals } = pathfinderPkg;
 // Where other players' skins are kept for the eyes (not in git), and the project's own.
@@ -120,6 +121,7 @@ export class Body {
     // Who has hurt me, and when (entity id -> time); the last of them; and where I came into this dimension.
     this.provokedBy = new Map();
     this.lastAttacker = null;
+    this.maps = new Maps(); // the map sheets the server has shown me, by number
     this.arrival = null;
     this.dimension = null;
     this.skinHashes = new Map();
@@ -217,6 +219,7 @@ export class Body {
 
   #drop(bot) {
     if (this.reflexTimer) { clearInterval(this.reflexTimer); this.reflexTimer = null; }
+    this.maps.clear(); // another world numbers its maps anew
     if (this.job) { this.job.cancelled = true; this.job = null; }
     if (bot) {
       try { bot.removeAllListeners(); } catch { /* nothing to remove */ }
@@ -276,6 +279,10 @@ export class Body {
         if (this.provokedBy.size > 64) for (const [id, at] of this.provokedBy) if (now - at > 60_000) this.provokedBy.delete(id);
         this.lastAttacker = { id: by.id, name: by.username ?? by.name ?? 'something', player: by.type === 'player', at: now };
       } catch { /* a blow I cannot read is still a blow; the health reading tells of it */ }
+    });
+    // Maps I carry: the server sends each sheet whole, then what changed on it.
+    bot._client.on('map', (packet) => {
+      try { this.maps.apply(packet); } catch { /* a sheet I cannot read stays as it was */ }
     });
     // Riders: the library never lets go of one who got out, and never moves one who is carried.
     bot._client.on('set_passengers', (packet) => {

@@ -106,7 +106,7 @@ once.
 | | |
 |---|---|
 | Being there | `join`, `leave`, `status`, `wait` |
-| Senses | `look` (with `map` for a top-down sketch), `see` (a picture), `inventory` |
+| Senses | `look` (with `map` for a top-down sketch), `see` (a picture), `read_map` (a paper map I carry), `inventory` |
 | Imagining | `design` (a blueprint drawn as pictures, alone or laid into the world), `build_design` (the same blueprint, built) |
 | Talking | `say`, `whisper`, `command` |
 | Moving | `go_to` (a player, a kind of block, or coordinates), `follow`, `stop`, `pass_door` |
@@ -209,6 +209,16 @@ mind.
   the eyes see. `view: back` and `view: front` are the game's third-person
   views, so the body can see itself. `spyglass: true` narrows the view tenfold
   when a spyglass is in hand.
+
+- **Paper maps** (`src/maps.js`): a map a player holds is a sheet of 128 by
+  128 bytes that the server sends whole and then in rectangles as it draws
+  itself. The body keeps every sheet it is sent; `read_map` turns the one it
+  carries into a picture (north up, its own marker an orange dot) and says the
+  scale, how much is drawn, and which part of the world the sheet covers. That
+  last thing is not in what the server sends: it is worked out from where the
+  body's marker stands on the sheet and where the body stands in the world,
+  snapped to the grid all maps lie on. A map zoomed out at a cartography
+  table is a new, empty sheet with a new number.
 
 It was calibrated against the real game: a player spectating through the
 body's eyes took screenshots while the body saved its scene at the same
@@ -603,10 +613,16 @@ whenever the computer changes network, and it did three times in two days.
   says "picked up: nothing yet".
 - `build` wants dirt for its scaffolding even when spare cobblestone is
   carried, and `craft` does not know that charcoal will do where a recipe
-  names coal.
+  names coal. `craft` also makes no in-between things: asked for sticks with
+  logs but too few planks in the pockets, it says only that it could not.
+- There are no tools yet for a cartography table or for hanging things in
+  item frames; both were done by hand through `run_js` (open the table,
+  click the map and a paper into its two slots, take the result; use the
+  frame on the wall block, then the map on the frame).
 - `collect` leaves the tops of some trees hanging when it cannot climb to
   them, and says which.
-- In pictures the body's eyes draw no armour.
+- In pictures the body's eyes draw no armour, and an item frame is a plain
+  grey box, whatever hangs in it.
 - Gathering for a design. `build_design` wants every item in the inventory
   first; working out what to mine, smelt and craft for a bill of materials,
   and doing it, is still the mind's job, tool by tool. There is no smelting
@@ -618,7 +634,7 @@ whenever the computer changes network, and it did three times in two days.
 ## Tests
 
 `npm test` runs the unit tests: the senses and the event log, the plan side of
-the builder, scenes, blueprints, shapes, roofs, the sketchbook, and the
-renderer (on small scenes made by hand, in flat colours, so they need no game
+the builder, scenes, blueprints, shapes, roofs, the sketchbook, paper maps,
+and the renderer (on small scenes made by hand, in flat colours, so they need no game
 files). Everything that touches a world was tested by playing, alone, with a
 second scripted body, and with two people.
