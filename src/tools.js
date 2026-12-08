@@ -106,6 +106,29 @@ export function buildTools({ body, events, getFace, config }) {
       },
     },
     {
+      name: 'zoom_map',
+      description: 'At the nearest cartography table (within 32 m), zoom the map I carry one step out. Costs one paper. What comes out is a new, empty sheet with a new number; four steps lead from a new map to the largest, 2048 blocks across.',
+      inputSchema: obj({}),
+      async run() {
+        return settle(body.zoomMap(), 15_000);
+      },
+    },
+    {
+      name: 'frame',
+      description: 'Item frames. put: hang an item I carry (a map, say) in the nearest empty frame, or in the one whose cell is x y z. take: take out what hangs in the nearest full frame, or in that one; the frame stays. With neither: tell what hangs in the frames within 24 m.',
+      inputSchema: obj({
+        put: str('The item to hang, for example filled_map.'),
+        take: bool('Take out what hangs there.'),
+        x: num('X of the frame\'s cell (the block of air it sits in).'),
+        y: num('Y.'),
+        z: num('Z.'),
+      }),
+      async run(a) {
+        const out = body.frame(a);
+        return typeof out === 'string' ? out : settle(out, 12_000);
+      },
+    },
+    {
       name: 'design',
       description: 'Look at one of my designs before anything is built. A design is a file in designs/ that draws a building as a blueprint; this draws it as pictures, alone on flat ground from one or more sides, or laid into the world at a place so I see it in its landscape. It also tells its size and the materials it needs. Nothing in the world changes. Without a name it lists my designs.',
       inputSchema: obj({
@@ -411,10 +434,15 @@ export function buildTools({ body, events, getFace, config }) {
         let timer;
         const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`still running after ${limit / 1000} s; I stopped waiting for it`)), limit); });
         let value;
+        // While my own code runs the body is not idle: no habit may walk it off to bed.
+        body.byHand++;
+        body.lastDid = Date.now();
         try {
           value = await Promise.race([fn(bot, body, goals, Vec3, sleep, log), timeout]);
         } finally {
           clearTimeout(timer);
+          body.byHand = Math.max(0, body.byHand - 1);
+          body.lastDid = Date.now();
         }
         const shown = value === undefined ? 'undefined' : typeof value === 'string' ? value : inspect(value, { depth: 3, breakLength: 120, maxArrayLength: 60 });
         const out = `${lines.length ? `${lines.join('\n')}\n` : ''}Returned: ${shown}`;

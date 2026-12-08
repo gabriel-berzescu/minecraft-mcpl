@@ -108,6 +108,8 @@ export class Body {
     this.eating = false;
     this.busyHands = false;
     this.dayPart = null;
+    this.byHand = 0; // run_js calls under way: the mind is doing something by hand
+    this.muteWhy = null; // why my side stopped sending, when it did
     this.aloneSince = null;
     this.dead = false;
     this.reflexTimer = null;
@@ -239,12 +241,29 @@ export class Body {
   // ---------------------------------------------------------------- wiring
 
   #wire(bot) {
-    bot.on('error', (e) => this.log('bot error:', e?.message ?? e));
+    bot.on('error', (e) => {
+      const text = String(e?.message ?? e);
+      this.log('bot error:', text);
+      // A packet that could not be written leaves the library's writer broken: I go on hearing
+      // the server and it no longer hears me, until it gives me up thirty seconds later ("Timed
+      // out"), and in between I believe I am acting. Better out at once, and told why.
+      const writer = bot._client?.serializer;
+      const mute = (/serializ/i.test(text) && !/deserializ/i.test(text)) || writer?.destroyed === true || writer?.writableEnded === true;
+      if (mute && this.bot === bot && this.state === 'in-world' && !this.muteWhy) {
+        this.muteWhy = text;
+        // The library's own end() goes out through the broken writer and closes nothing.
+        try { bot._client.socket?.destroy(); } catch { /* closing anyway */ }
+        try { bot._client.end('could no longer send'); } catch { /* closing anyway */ }
+      }
+    });
     bot.on('kicked', (reason) => { this.lastKick = flattenText(reason); });
     bot.on('end', (reason) => {
       if (this.bot !== bot) return;
       const wasIn = this.state === 'in-world';
-      const why = this.lastKick ? `kicked: ${this.lastKick}` : String(reason ?? 'connection closed');
+      const why = this.muteWhy
+        ? `my side could no longer send to the server: ${this.muteWhy}`
+        : this.lastKick ? `kicked: ${this.lastKick}` : String(reason ?? 'connection closed');
+      this.muteWhy = null;
       this.#drop(bot);
       if (wasIn && !this.leaving) this.events.add('disconnected', `I am out of the world (${why}).`, { wake: true });
     });
@@ -566,7 +585,7 @@ export class Body {
   #habits(bot, now) {
     const home = this.config.home;
     if (!Array.isArray(home?.bed) || this.config.habits === false) return;
-    if (this.job || this.busyHands || this.eating || bot.isSleeping || bot.vehicle) return;
+    if (this.job || this.busyHands || this.byHand > 0 || this.eating || bot.isSleeping || bot.vehicle) return;
     if (now - this.lastHabit < 20_000) return;
     const [bx, by, bz] = home.bed;
     const me = bot.entity.position;
@@ -1051,6 +1070,10 @@ export class Body {
     const left = () => Math.hypot(x - bot.entity.position.x, z - bot.entity.position.z);
     let fails = 0;
     const tried = new Set();
+    // Shut in from the start (a room with its door closed, a fenced field): no use walking two
+    // legs at the wall first. In a room the planner wanders up the ladder and round the table for
+    // forty seconds each time; a walk begun in my own small lighthouse stood at the door for 100 s.
+    if (left() > within && this.#shutIn(bot, x, z)) fails = 2;
     for (let leg = 0; leg < 400 && left() > within; leg++) {
       // Two legs with no headway: I may be shut in. A long way that starts behind a door or
       // inside a fence used to end right here, without the door being tried.
@@ -1095,6 +1118,22 @@ export class Body {
     return key;
   }
 
+  /** Do I stand somewhere with a door or a gate by me and no way planned out of it toward x z? */
+  #shutIn(bot, x, z) {
+    try {
+      // A door beside me counts under a roof only: out in the open it is somebody's house.
+      if (!this.#doorways(bot, null, new Set(), { shutIn: !this.#underSky(bot) }).length) return false;
+      const p = bot.entity.position;
+      const d = Math.hypot(x - p.x, z - p.z);
+      if (d < 1) return false;
+      const step = Math.min(24, d);
+      const goal = new goals.GoalNearXZ(p.x + (x - p.x) / d * step, p.z + (z - p.z) / d * step, 3);
+      return bot.pathfinder.getPathTo(bot.pathfinder.movements, goal, 1200).status !== 'success';
+    } catch {
+      return false;
+    }
+  }
+
   playerEntity(name) {
     const bot = this.need();
     const key = this.playerName(name);
@@ -1122,6 +1161,63 @@ export class Body {
       const where = tellFix(this.whereabouts(name));
       return where ? `${name} (${where})` : name;
     });
+  }
+
+  /**
+   * Come within `range` of a player, wherever they are in this world: by the locator bar while
+   * they are out of sight, on their heels once I see them, and by the walk that knows doors,
+   * gates and shores when their heels lead nowhere. Returns their entity.
+   */
+  async #reach(job, name, range) {
+    const bot = this.bot;
+    const near = Math.max(1, range);
+    await this.#seek(job, name);
+    let entity = bot.players[name].entity;
+    bot.pathfinder.setGoal(new goals.GoalFollow(entity, near), true);
+    let started = Date.now();
+    let lastPos = bot.entity.position.clone();
+    let lastMoved = Date.now();
+    let detours = 0;
+    try {
+      for (;;) {
+        await sleep(250);
+        this.#check(job);
+        if (!bot.players[name]) throw new Error(`${name} left the game.`);
+        if (!bot.players[name].entity) {
+          // Gone out of sight on the way: after them again.
+          try { bot.pathfinder.setGoal(null); } catch { /* no goal */ }
+          await this.#seek(job, name);
+        }
+        if (bot.players[name].entity !== entity) {
+          entity = bot.players[name].entity;
+          bot.pathfinder.setGoal(new goals.GoalFollow(entity, near), true);
+          started = Date.now();
+          lastMoved = Date.now();
+        }
+        const d = bot.entity.position.distanceTo(entity.position);
+        if (d <= near + 1.2) return entity;
+        if (bot.entity.position.distanceTo(lastPos) > 0.3) { lastPos = bot.entity.position.clone(); lastMoved = Date.now(); }
+        if (Date.now() - lastMoved > 4000) {
+          // Standing still and not there: a door, a gate or a shore lies between us.
+          const where = whereFrom(bot.entity.position, entity.position);
+          if (++detours > 3) throw new Error(`I cannot find a way to ${name} from here (${where}).`);
+          try { bot.pathfinder.setGoal(null); } catch { /* no goal */ }
+          const p = entity.position.clone();
+          try {
+            await this.#walkTo(job, new goals.GoalNear(p.x, p.y, p.z, near), p);
+          } catch (e) {
+            if (job.cancelled) throw e;
+            throw new Error(`I cannot find a way to ${name} from here (${where}).`);
+          }
+          bot.pathfinder.setGoal(new goals.GoalFollow(entity, near), true);
+          lastPos = bot.entity.position.clone();
+          lastMoved = Date.now();
+        }
+        if (Date.now() - started > 180_000) throw new Error(`${name} is still ${Math.round(d)} m away after three minutes.`);
+      }
+    } finally {
+      try { bot.pathfinder.setGoal(null); } catch { /* no goal */ }
+    }
   }
 
   /**
@@ -1184,34 +1280,7 @@ export class Body {
       if (!bot.players[name].entity && !this.whereabouts(name)) this.playerEntity(name); // says why not
       label = `go to ${name}`;
       run = async (job) => {
-        await this.#seek(job, name); // out of sight: by the locator bar, until I see them
-        let entity = bot.players[name].entity;
-        bot.pathfinder.setGoal(new goals.GoalFollow(entity, Math.max(1, range)), true);
-        let started = Date.now();
-        let lastPos = bot.entity.position.clone();
-        let lastMoved = Date.now();
-        for (;;) {
-          await sleep(250);
-          this.#check(job);
-          const cur = bot.players[name]?.entity;
-          if (!cur) {
-            // Gone out of sight on the way: after them again.
-            try { bot.pathfinder.setGoal(null); } catch { /* no goal */ }
-            await this.#seek(job, name);
-          }
-          if (bot.players[name].entity !== entity) {
-            entity = bot.players[name].entity;
-            bot.pathfinder.setGoal(new goals.GoalFollow(entity, Math.max(1, range)), true);
-            started = Date.now();
-            lastMoved = Date.now();
-          }
-          const d = bot.entity.position.distanceTo(entity.position);
-          if (d <= Math.max(1, range) + 1.2) break;
-          if (bot.entity.position.distanceTo(lastPos) > 0.3) { lastPos = bot.entity.position.clone(); lastMoved = Date.now(); }
-          if (Date.now() - lastMoved > 12_000) throw new Error(`I cannot find a way to ${name} from here (${whereFrom(bot.entity.position, entity.position)}).`);
-          if (Date.now() - started > 180_000) throw new Error(`${name} is still ${Math.round(d)} m away after three minutes.`);
-        }
-        bot.pathfinder.setGoal(null);
+        await this.#reach(job, name, range);
         return `I am next to ${name} at ${xyz(bot.entity.position)}`;
       };
     } else if (target.block) {
@@ -1248,6 +1317,8 @@ export class Body {
     return this.startJob(`follow ${name}`, async (job) => {
       let target = null;
       let lostSince = null;
+      let lastPos = bot.entity.position.clone();
+      let lastMoved = Date.now();
       for (;;) {
         this.#check(job);
         const cur = bot.players[name]?.entity;
@@ -1258,6 +1329,23 @@ export class Body {
         }
         if (cur) {
           lostSince = null;
+          // On their heels and getting nowhere: a door or a gate between us. The walk that knows them.
+          const gap = bot.entity.position.distanceTo(cur.position);
+          if (bot.entity.position.distanceTo(lastPos) > 0.3 || gap <= Math.max(1, distance) + 3) { lastPos = bot.entity.position.clone(); lastMoved = Date.now(); }
+          if (Date.now() - lastMoved > 5000) {
+            try { bot.pathfinder.setGoal(null); } catch { /* no goal */ }
+            const p = cur.position.clone();
+            try {
+              await this.#walkTo(job, new goals.GoalNear(p.x, p.y, p.z, Math.max(1, distance)), p);
+            } catch (e) {
+              if (job.cancelled) throw e;
+              this.log(`following ${name}, no way found: ${e?.message ?? e}`);
+            }
+            target = null; // take up their heels again
+            lastPos = bot.entity.position.clone();
+            lastMoved = Date.now() + 10_000; // and not again at once
+            continue;
+          }
         } else {
           lostSince ??= Date.now();
           if (Date.now() - lostSince > 3000) {
@@ -1378,7 +1466,8 @@ export class Body {
       const tops = hanging.length
         ? ` Left hanging, out of my reach: ${hanging.length} log${hanging.length > 1 ? 's' : ''} (${hanging.slice(0, 4).map((p) => xyz(p)).join('; ')}).`
         : '';
-      return `Mined ${mined}${short}. Picked up: ${gained || 'nothing yet'}.${tops}`;
+      const full = bot.inventory.emptySlotCount() === 0;
+      return `Mined ${mined}${short}. Picked up: ${gained || (full ? 'nothing' : 'nothing yet')}.${full ? ' My pockets are full (no free slot): what did not fit lies where it fell.' : ''}${tops}`;
     }, { dig });
   }
 
@@ -1483,7 +1572,8 @@ export class Body {
         if (bot.entities[next.id]) skipped.add(next.id);
       }
       const gained = this.#gained(before, this.#counts(bot));
-      const left = skipped.size ? ` ${skipped.size} I could not get to, or could not carry.` : '';
+      const full = bot.inventory.emptySlotCount() === 0;
+      const left = skipped.size ? (full ? ` ${skipped.size} I could not carry: my pockets are full (no free slot).` : ` ${skipped.size} I could not get to.`) : '';
       if (!gained) throw new Error(`I picked up nothing.${left}`);
       return `Picked up: ${gained}.${left}`;
     }, { kind: 'walk' });
@@ -1518,44 +1608,77 @@ export class Body {
         }
         return null;
       };
+      // The nearest table, measured by me, not by the search order.
+      const tableId = bot.registry.blocksByName.crafting_table?.id;
+      const tables = tableId != null ? bot.findBlocks({ matching: tableId, maxDistance: 32, count: 8 }) : [];
+      const mine = bot.entity.position;
+      tables.sort((a, b) => a.distanceTo(mine) - b.distanceTo(mine));
+      const nearTable = tables.length ? bot.blockAt(tables[0]) : null;
+      const idOf = (name) => bot.registry.itemsByName[name]?.id;
+
       let table = null;
+      let plan = null;
       let pick = firstWith(null);
-      if (!pick) {
-        const tableId = bot.registry.blocksByName.crafting_table?.id;
-        // The nearest table, measured by me, not by the search order.
-        const tables = tableId != null ? bot.findBlocks({ matching: tableId, maxDistance: 32, count: 8 }) : [];
-        const mine = bot.entity.position;
-        tables.sort((a, b) => a.distanceTo(mine) - b.distanceTo(mine));
-        table = tables.length ? bot.blockAt(tables[0]) : null;
-        if (table) pick = firstWith(table);
-        if (!pick) {
-          // Say what is missing for the variant I am closest to.
-          let best = null;
-          for (const d of candidates) {
-            for (const recipe of bot.recipesAll(d.id, null, true)) {
-              const needs = this.#ingredients(bot, recipe);
-              const shortfall = needs.reduce((n, x) => n + Math.max(0, x.need - x.have), 0);
-              if (!best || shortfall < best.shortfall) best = { def: d, recipe, needs, shortfall };
-            }
+      if (!pick && nearTable) { pick = firstWith(nearTable); if (pick) table = nearTable; }
+      if (pick) plan = { def: pick.def, recipe: pick.recipes[0] };
+      if (!plan) {
+        // Not as I stand. Perhaps with one thing made on the way: planks from the logs I carry,
+        // sticks from planks. The variant I am closest to is the one I say what is missing for.
+        let best = null;
+        for (const d of candidates) {
+          for (const recipe of bot.recipesAll(d.id, null, true)) {
+            const needs = this.#ingredients(bot, recipe);
+            const lacking = needs.filter((n) => n.have < n.need);
+            const shortfall = lacking.reduce((n, x) => n + x.need - x.have, 0);
+            if (!best || shortfall < best.shortfall) best = { def: d, recipe, needs, shortfall };
+            if (recipe.requiresTable && !nearTable) continue;
+            // At a table only when the thing itself needs one: I do not walk to a table for planks.
+            const at = recipe.requiresTable ? nearTable : null;
+            const within = lacking.length > 0 && lacking.every((n) => idOf(n.name) != null && bot.recipesFor(idOf(n.name), null, n.need - n.have, at).length > 0);
+            if (within && (!plan || shortfall < plan.shortfall)) plan = { def: d, recipe, shortfall };
           }
+        }
+        if (!plan) {
           if (!best) throw new Error(`${asked} cannot be crafted (it may be smelted, found or traded).`);
           const lacking = best.needs.filter((n) => n.have < n.need).map((n) => `${n.name} (have ${n.have}, need ${n.need})`);
-          const needsTable = best.recipe.requiresTable && !table;
+          const needsTable = best.recipe.requiresTable && !nearTable;
           throw new Error([
             lacking.length ? `For ${best.def.name} I lack: ${lacking.join(', ')}.` : null,
             needsTable ? 'It needs a crafting table and I see none within 32 m.' : null,
           ].filter(Boolean).join(' ') || `I cannot craft ${asked} right now.`);
         }
+        if (plan.recipe.requiresTable) table = nearTable;
+      }
+      if (table) {
         const p = table.position;
         // Already within arm's reach: no walk needed.
         if (bot.entity.position.distanceTo(p.offset(0.5, 0.5, 0.5)) > 3.5) {
           await this.#walkTo(job, new goals.GoalGetToBlock(p.x, p.y, p.z), p);
         }
       }
-      const def = pick.def;
-      const recipe = pick.recipes[0];
+      const def = plan.def;
+      const recipe = plan.recipe;
       const per = recipe.result?.count ?? 1;
       const times = Math.max(1, Math.ceil(count / per));
+      // What the number asked for needs more of than I carry is made first, when what I carry
+      // makes it: one step back and no further.
+      const onTheWay = [];
+      for (const ing of this.#ingredients(bot, recipe)) {
+        const lack = ing.need * times - ing.have;
+        const id = idOf(ing.name);
+        if (lack <= 0 || id == null) continue;
+        const sub = bot.recipesFor(id, null, 1, table)[0];
+        if (!sub) continue;
+        const had = this.#counts(bot).get(ing.name) ?? 0;
+        this.busyHands = true;
+        try {
+          await this.#craftByHand(bot, sub, sub.requiresTable ? table : null, Math.min(16, Math.ceil(lack / (sub.result?.count ?? 1))));
+        } finally {
+          this.busyHands = false;
+        }
+        const more = (this.#counts(bot).get(ing.name) ?? 0) - had;
+        if (more > 0) onTheWay.push(`${ing.name} x${more}`);
+      }
       const before = this.#counts(bot);
       this.busyHands = true;
       let made = 0;
@@ -1576,10 +1699,14 @@ export class Body {
       } finally {
         this.busyHands = false;
       }
-      if (!made) throw new Error(`I could not craft ${def.name}.`);
+      const first = onTheWay.length ? ` (first ${onTheWay.join(', ')})` : '';
+      if (!made) {
+        const lacking = this.#ingredients(bot, recipe).filter((n) => n.have < n.need).map((n) => `${n.name} (have ${n.have}, need ${n.need})`);
+        throw new Error(lacking.length ? `For ${def.name} I lack: ${lacking.join(', ')}${first}.` : `I could not craft ${def.name}: the grid gave nothing${first}.`);
+      }
       const now = (this.#counts(bot).get(def.name) ?? 0);
       const short = made < count ? `, then ran out of materials (wanted ${count})` : '';
-      return `Made ${now - (before.get(def.name) ?? 0)} ${def.name}${short}; I have ${now}`;
+      return `Made ${now - (before.get(def.name) ?? 0)} ${def.name}${first}${short}; I have ${now}`;
     });
   }
 
@@ -1612,8 +1739,14 @@ export class Body {
           const source = win.slots.findIndex((s, i) => i >= invStart && s && s.type === id);
           if (source < 0) break;
           await click(source, 0, 0); // pick the stack up
-          for (let k = 0; k < slots.length; k++) {
-            while (placed[k] < rounds && win.selectedItem) { await click(slots[k], 1, 0); placed[k]++; }
+          // One into each slot in turn. Four planks for sticks are two in each of two slots; all
+          // four went into the first, none into the second, and nothing was made.
+          for (let moved = true; moved && win.selectedItem;) {
+            moved = false;
+            const least = Math.min(...placed);
+            for (let k = 0; k < slots.length && win.selectedItem; k++) {
+              if (placed[k] === least && placed[k] < rounds) { await click(slots[k], 1, 0); placed[k]++; moved = true; }
+            }
           }
           if (win.selectedItem) await click(source, 0, 0); // the rest goes back
         }
@@ -1705,24 +1838,169 @@ export class Body {
     return item.name;
   }
 
+  // ---------------------------------------------------------------- a cartographer's hands
+
+  /** The item frames I can see, nearest first, with what hangs in each. */
+  #frames(bot, radius = 24) {
+    const me = bot.entity.position;
+    // Which metadata field holds the item differs between versions; it is the one that looks like an item.
+    const held = (e) => (e.metadata ?? []).find((m) => m && typeof m === 'object' && 'itemCount' in m) ?? null;
+    return Object.values(bot.entities)
+      .filter((e) => /item_frame$/.test(e.name ?? '') && e.position && e.position.distanceTo(me) <= radius)
+      .map((e) => {
+        const h = held(e);
+        return { entity: e, cell: e.position.floored(), item: h && h.itemCount > 0 ? (bot.registry.items[h.itemId]?.name ?? `item ${h.itemId}`) : null };
+      })
+      .sort((a, b) => a.entity.position.distanceTo(me) - b.entity.position.distanceTo(me));
+  }
+
+  /**
+   * Item frames. With `put`: hang something I carry in the nearest empty frame, or in the one
+   * whose cell is x y z. With `take`: take out what hangs in the nearest full one, or in that
+   * one. With neither: say what hangs where. A frame's cell is the block of air it sits in.
+   */
+  frame({ put = null, take = false, x, y, z } = {}) {
+    const bot = this.need();
+    const all = this.#frames(bot);
+    if (!all.length) throw new Error('I see no item frame within 24 m.');
+    const tell = () => this.#frames(bot).map((f) => `${xyz(f.cell)}: ${f.item ?? 'empty'}`).join('; ');
+    if (!put && !take) return `Item frames within 24 m, nearest first: ${tell()}.`;
+    const at = [x, y, z].every(Number.isFinite) ? new Vec3(Math.floor(x), Math.floor(y), Math.floor(z)) : null;
+    const choose = (fits) => (at ? all.find((f) => f.cell.equals(at)) : all.find(fits)) ?? null;
+    const near = async (job, p) => {
+      if (bot.entity.position.distanceTo(p) > 3.5) await this.#walkTo(job, new goals.GoalNear(p.x, p.y, p.z, 2), p);
+    };
+    const shows = (f) => this.#frames(bot).find((g) => g.entity === f.entity)?.item ?? null;
+
+    if (put) {
+      const def = this.itemByName(put);
+      const mine = () => this.carried(def.name)[0] ?? (bot.inventory.slots[45]?.type === def.id ? bot.inventory.slots[45] : null);
+      if (!mine()) throw new Error(`I have no ${def.name}.`);
+      const f = choose((g) => !g.item);
+      if (!f) throw new Error(at ? `There is no item frame at ${xyz(at)}. Frames: ${tell()}.` : `Every frame I see already holds something: ${tell()}.`);
+      if (f.item) throw new Error(`The frame at ${xyz(f.cell)} already holds ${f.item}.`);
+      return this.startJob(`hang ${def.name} in the frame at ${xyz(f.cell)}`, async (job) => {
+        await near(job, f.entity.position);
+        this.busyHands = true;
+        try {
+          await bot.equip(mine(), 'hand');
+          await sleep(250);
+          await bot.lookAt(f.entity.position, true);
+          await bot.activateEntity(f.entity);
+          if (!(await until(() => shows(f) === def.name, 2500))) throw new Error(`I used the ${def.name} on the frame at ${xyz(f.cell)} and it did not take it.`);
+        } finally {
+          this.busyHands = false;
+        }
+        return null;
+      });
+    }
+
+    const f = choose((g) => !!g.item);
+    if (!f) throw new Error(at ? `There is no item frame at ${xyz(at)}. Frames: ${tell()}.` : `Every frame I see is empty: ${tell()}.`);
+    if (!f.item) throw new Error(`The frame at ${xyz(f.cell)} is empty.`);
+    const what = f.item;
+    return this.startJob(`take the ${what} out of the frame at ${xyz(f.cell)}`, async (job) => {
+      const p = f.entity.position;
+      await near(job, p);
+      const before = this.#counts(bot);
+      const offHandBefore = bot.inventory.slots[45]?.name ?? null;
+      this.busyHands = true;
+      try {
+        await bot.lookAt(p, true);
+        await sleep(200);
+        bot.attack(f.entity); // one blow and the thing drops; a second would take the frame down
+        await until(() => !shows(f), 2000);
+      } finally {
+        this.busyHands = false;
+      }
+      if (shows(f)) throw new Error(`I struck the frame at ${xyz(f.cell)} and the ${what} still hangs in it.`);
+      const got = () => this.#gained(before, this.#counts(bot)) || (bot.inventory.slots[45]?.name === what && offHandBefore !== what ? what : '');
+      for (let i = 0; i < 3 && !got(); i++) { await sleep(500); await this.#pickUp(job, p, 5); }
+      await until(() => !!got(), 1500);
+      if (!got()) throw new Error(`The ${what} is out of the frame and lies near ${xyz(f.cell)}, and I did not get it into my pockets${bot.inventory.emptySlotCount() === 0 ? ': they are full' : ''}.`);
+      return `I have the ${what}; the frame hangs where it was`;
+    });
+  }
+
+  /**
+   * At the nearest cartography table, zoom the map I carry one step out. It costs one paper, and
+   * what comes out is a new, empty sheet with a new number: the game keeps the old drawing on
+   * the old sheet. Four steps from a new map to the largest (2048 blocks across).
+   */
+  zoomMap() {
+    const bot = this.need();
+    const tableId = bot.registry.blocksByName.cartography_table?.id;
+    const found = tableId != null ? bot.findBlocks({ matching: tableId, maxDistance: 32, count: 4 }) : [];
+    if (!found.length) throw new Error('I see no cartography table within 32 m.');
+    const mapOf = () => [...new Set([bot.heldItem, bot.inventory.slots[45], ...bot.inventory.items()])].find((i) => i?.name === 'filled_map') ?? null;
+    const idOf = (item) => (item?.components ?? []).find((c) => c.type === 'map_id')?.data;
+    if (!mapOf()) throw new Error('I carry no map.');
+    if (!this.carried('paper').length) throw new Error('Zooming a map out takes one paper, and I have none.');
+    const me = bot.entity.position;
+    const p = found.sort((a, b) => a.distanceTo(me) - b.distanceTo(me))[0];
+    return this.startJob('zoom the map out one step', async (job) => {
+      await this.#walkTo(job, new goals.GoalGetToBlock(p.x, p.y, p.z), p);
+      const oldId = idOf(mapOf());
+      const old = this.maps.get(oldId);
+      if (old?.scale >= 4) throw new Error(`Map ${oldId} is at the largest scale already (4 of 4, ${old.across} blocks across).`);
+      const open = async () => { const w = await bot.openBlock(bot.blockAt(p)); await sleep(300); return w; };
+      this.busyHands = true;
+      let win = null;
+      try {
+        // A table's window shows my pockets, not my other hand.
+        if (bot.inventory.slots[45]?.name === 'filled_map') { await bot.equip(bot.inventory.slots[45], 'hand'); await sleep(300); }
+        win = await open();
+        const find = (name) => { for (let i = win.inventoryStart; i < win.slots.length; i++) if (win.slots[i]?.name === name) return i; return -1; };
+        const click = async (slot, button, mode) => { await bot.clickWindow(slot, button, mode); await sleep(220); };
+        const mapSlot = find('filled_map');
+        const paperSlot = find('paper');
+        if (mapSlot < 0 || paperSlot < 0) throw new Error('The table does not show me my map and my paper.');
+        await click(mapSlot, 0, 0);
+        await click(0, 0, 0); // the map into the upper slot
+        await click(paperSlot, 0, 0);
+        await click(1, 1, 0); // one paper into the lower
+        if (win.selectedItem) await click(paperSlot, 0, 0);
+        if (!(await until(() => !!win.slots[2], 1500))) throw new Error('The table gives nothing for this map: it is at the largest scale already, or it is locked.');
+        await click(2, 0, 1); // the new sheet, straight into my pockets
+        await until(() => !win.slots[2], 800);
+      } finally {
+        try {
+          if (win) {
+            for (const slot of [0, 1]) if (win.slots[slot]) await bot.clickWindow(slot, 0, 1); // nothing stays on the table
+            bot.closeWindow(win);
+          }
+        } catch { /* the window is gone already */ }
+        this.busyHands = false;
+      }
+      await sleep(500);
+      // The new sheet has a new number. If my pockets still say the old one, a second look at
+      // the table's window sets them right (see staleAfterClose).
+      if (idOf(mapOf()) === oldId) {
+        try { const again = await open(); bot.closeWindow(again); await sleep(400); } catch { /* as it is */ }
+      }
+      const newId = idOf(mapOf());
+      if (!Number.isInteger(newId) || newId === oldId) return 'The table took the paper and gave a map back, but my pockets still show the old number; read_map after a moment';
+      await until(() => !!this.maps.get(newId), 2000);
+      const sheet = this.maps.get(newId);
+      const paper = this.carried('paper').reduce((n, it) => n + it.count, 0);
+      return `The map is now map ${newId}${sheet ? `, scale ${sheet.scale} of 4, ${sheet.across} blocks across` : ''}: an empty sheet (the old drawing stayed on map ${oldId}). Paper left: ${paper}`;
+    });
+  }
+
   /** Walk to a player and toss them items. */
   give(player, itemName, count = 1) {
     const bot = this.need();
-    const { name, entity } = this.playerEntity(player);
+    const name = this.playerName(player);
+    if (!bot.players[name].entity && !this.whereabouts(name)) this.playerEntity(name); // says why not
     const def = this.itemByName(itemName);
     const have = this.carried(def.name).reduce((n, it) => n + it.count, 0);
     if (!have) throw new Error(`I have no ${def.name}.`);
     const n = Math.min(count, have);
     return this.startJob(`give ${n} ${def.name} to ${name}`, async (job) => {
-      bot.pathfinder.setGoal(new goals.GoalFollow(entity, 2), true);
-      const started = Date.now();
-      while (bot.entity.position.distanceTo(entity.position) > 3.5) {
-        await sleep(250);
-        this.#check(job);
-        if (Date.now() - started > 60_000) throw new Error(`I could not get close to ${name}.`);
-      }
-      bot.pathfinder.setGoal(null);
-      await bot.lookAt(entity.position.offset(0, 1.2, 0), true);
+      const entity = await this.#reach(job, name, 1.5);
+      // At their feet, from close by: a thing tossed level flies a few blocks, and on ice it
+      // slid on into the water.
+      await bot.lookAt(entity.position.offset(0, 0.1, 0), true);
       await bot.toss(def.id, null, n);
       return n < count ? `I only had ${n}` : null;
     });
@@ -1905,7 +2183,22 @@ export class Body {
     // does not say: standing outside a wall, the inside can be the nearer.
     let near = null;
     let far = null;
-    for (const [side, other] of off(a) <= off(b) ? [[a, b], [b, a]] : [[b, a], [a, b]]) {
+    // Already in the door's own cell? A closed door is a thin slab on one edge of its cell (the
+    // edge away from where it faces), and from the other side a body walks right up to it, half a
+    // block into the cell. Then both neighbours are one step away, the nearer one says nothing,
+    // and the body once stood there wanting to line up on the far side of a closed door.
+    const feet = bot.entity.position.floored();
+    if (feet.x === door.lower.x && feet.z === door.lower.z && Math.abs(feet.y - door.lower.y) <= 1 && !this.#doorOpen(bot, door.lower)) {
+      if (/_fence_gate$/.test(door.name)) {
+        // A gate stands in the middle of its cell: I am on the side I am on.
+        const c = alongX ? bot.entity.position.x - (door.lower.x + 0.5) : bot.entity.position.z - (door.lower.z + 0.5);
+        [near, far] = c < 0 ? [a, b] : [b, a];
+      } else {
+        const [dx, dz] = { east: [1, 0], west: [-1, 0], south: [0, 1], north: [0, -1] }[facing] ?? [0, 0];
+        if (dx || dz) { near = door.lower.offset(dx, 0, dz); far = door.lower.offset(-dx, 0, -dz); }
+      }
+    }
+    for (const [side, other] of near ? [] : off(a) <= off(b) ? [[a, b], [b, a]] : [[b, a], [a, b]]) {
       if (off(side) > 1.2) {
         try {
           // One search, no second tries, but long enough for a door a field away.
@@ -2168,6 +2461,8 @@ export class Body {
     if (!Number.isFinite(tx) || !Number.isFinite(tz)) throw new Error('Say where: x and z.');
     const y = boat.position.y;
     const level = Math.floor(y);
+    const keel = bot.blockAt(new Vec3(Math.floor(boat.position.x), Math.floor(y - 0.3), Math.floor(boat.position.z)), false);
+    if (keel && /ice$/.test(keel.name)) throw new Error('The boat sits on ice. I do not steer on ice: a boat runs many times faster there than my helm can hold. Someone else can steer, or the boat goes onto open water first.');
     const water = (px, pz) => {
       const b = bot.blockAt(new Vec3(Math.floor(px), level, Math.floor(pz)), false);
       if (!b) return null; // not loaded yet
@@ -2194,6 +2489,8 @@ export class Body {
       let blocked = 0;
       let best = Infinity;
       let bestAt = Date.now();
+      let anchor = { x: px, z: pz, at: Date.now() };
+      let toAndFro = false;
       const started = Date.now();
       try {
         for (;;) {
@@ -2201,6 +2498,12 @@ export class Body {
           if (!bot.vehicle) throw new Error(`I am no longer in the boat, at ${Math.floor(px)} ${Math.floor(pz)}.`);
           const left = Math.hypot(tx - px, tz - pz);
           if (left < 3) break;
+          // In front of a bar of land the helm turned left, then right, then left, for a minute,
+          // with a passenger laughing. A quarter of a minute within ten blocks is not sailing.
+          if (Date.now() - anchor.at > 15_000) {
+            if (Math.hypot(px - anchor.x, pz - anchor.z) < 10) { toAndFro = true; break; }
+            anchor = { x: px, z: pz, at: Date.now() };
+          }
           // A mark that stands on land (a tower, a quay) is never reached, and there is always
           // open water behind me to turn into: close by and no nearer for a while is arrived.
           if (left < best - 0.5) { best = left; bestAt = Date.now(); }
@@ -2239,7 +2542,8 @@ export class Body {
         } catch { /* gone */ }
       }
       const off = Math.round(Math.hypot(tx - px, tz - pz));
-      return `The boat is at ${Math.floor(px)} ${Math.floor(pz)}, ${off < 4 ? 'at the mark' : `${off} m from the mark, where the water ends`}, after ${Math.round((Date.now() - started) / 1000)} s`;
+      const how = off < 4 ? 'at the mark' : toAndFro ? `${off} m from the mark: land lies across the way and I found no water round it` : `${off} m from the mark, where the water ends`;
+      return `The boat is at ${Math.floor(px)} ${Math.floor(pz)}, ${how}, after ${Math.round((Date.now() - started) / 1000)} s`;
     }, { kind: 'walk' });
   }
 
@@ -2264,8 +2568,12 @@ export class Body {
       bot.emit('dismount', boat);
       bot.entity.position.set(boat.position.x, boat.position.y + 0.6, boat.position.z);
     }
-    await sleep(500);
-    return `I am out of the boat, at ${xyz(bot.entity.position)}.`;
+    // Beside ice or a quay I land in the water. Out of it by hand, as a swimmer would.
+    await until(() => bot.entity.isInWater || bot.entity.onGround, 1500);
+    if (bot.entity.isInWater) {
+      try { await this.#ashore({ cancelled: false }, bot, null); } catch { /* afloat, then */ }
+    }
+    return `I am out of the boat, at ${xyz(bot.entity.position)}${bot.entity.isInWater ? ', in the water: nothing to stand on within five blocks' : ''}.`;
   }
 
   // ---------------------------------------------------------------- animals and plants

@@ -52,7 +52,8 @@ once when another player lies down, because a night only passes when everyone
 sleeps and a body whose mind is elsewhere should not be the one holding it up.
 When it rains and the sky is over its head, it walks indoors. The mind finds a
 line about it when it next looks ("Night fell and I had nothing going on, so I
-went to bed").
+went to bed"). A habit never interrupts a job, nor the mind's own code in
+`run_js`: a walk to a portal written by hand once ended in bed.
 
 **Long actions are jobs.** `go_to`, `collect`, `craft` and the rest return
 within a few seconds. If the action is still going, its end arrives as an
@@ -111,7 +112,7 @@ once.
 | Talking | `say`, `whisper`, `command` |
 | Moving | `go_to` (a player, a kind of block, or coordinates), `follow`, `stop`, `pass_door` |
 | Boats | `launch`, `board`, `sail`, `disembark` |
-| Working | `collect`, `pick_up`, `craft`, `place`, `build`, `chest`, `use_block` |
+| Working | `collect`, `pick_up`, `craft`, `place`, `build`, `chest`, `use_block`, `frame`, `zoom_map` |
 | Living things | `shear`, `plant`, `attack` |
 | With others | `give` |
 | Body | `equip`, `eat`, `sleep` |
@@ -146,7 +147,13 @@ door behind it is nearer than the gate, and out in the open the nearest door
 is somebody's house. So a door beside the body counts only when the walk that
 failed took it nowhere (it is shut in), a gate counts across a whole field,
 each is tried in turn, a wrong one is given up after three seconds, and only
-one it has been through is crossed off.
+one it has been through is crossed off. Going to a player or following one
+passes doors the same way, once their heels have led nowhere for a few
+seconds. A long way that begins shut in (a door or a gate by the body and no
+way planned out) tries the door first, instead of walking two legs at the
+wall. And a closed door is a thin slab on one edge of its cell: from the
+other side a body walks half a block into that cell, and there the door code
+used to pick the wrong side to line up on; it knows the case now.
 
 A long way is walked in legs of about forty blocks, since the pathfinder
 cannot plan hundreds of blocks in one search.
@@ -164,8 +171,14 @@ not. `launch` puts a carried boat on the water; a hull is wider than a block,
 and where it would touch the shore the game refuses it and says nothing, so
 the body aims only at water that is open all round. A mark that stands on
 land (a tower, a house) is never reached, so `sail` ends when it is close and
-has got no nearer for four seconds. Getting out far from a shore leaves the
-body standing on the boat; see problem 14 below. A walk that starts in the
+has got no nearer for four seconds. It also ends when a quarter of a minute
+has taken it less than ten blocks: in front of a bar of land across a lake
+the helm turned left, then right, then left, for a minute, with a passenger
+laughing. A boat on ice it refuses to steer, in words: a boat runs many
+times faster there than this helm can hold. Getting out far from a shore
+leaves the body standing on the boat; see problem 14 below. Getting out
+beside ice or a quay can drop it into the water, and then it climbs out by
+itself. A walk that starts in the
 water and finds no way has a hop onto a stone level with the surface to try;
 that one is written and has not yet been seen to fire.
 
@@ -219,7 +232,10 @@ mind.
   body's marker stands on the sheet and where the body stands in the world,
   snapped to the grid all maps lie on, and kept for when the body stands off
   the sheet's edge and has no marker on it. A map zoomed out at a cartography
-  table is a new, empty sheet with a new number.
+  table is a new, empty sheet with a new number. The cartographer's hands:
+  `zoom_map` does one such step (the map and one paper in, the new sheet
+  out), and `frame` hangs a thing in an item frame, takes it out again with
+  one blow that leaves the frame on the wall, or tells what hangs where.
 
 - **The locator bar** (`src/locator.js`): since 1.21.6 the server tells every
   player where every other player in the same world is, for the bar of dots
@@ -616,51 +632,38 @@ whenever the computer changes network, and it did three times in two days.
     has a new number and is otherwise the same, so the pockets went on
     holding the old map, and the body read the wrong sheet. The body sets
     such slots right itself when a window closes.
+17. **Setting a boat down breaks the connection, quietly.** `bot.placeEntity`
+    with a boat in hand writes a packet this version cannot encode. The
+    error is raised inside the library's writer, which is then destroyed:
+    the body goes on hearing the server, the server hears nothing more from
+    the body, and thirty seconds later it drops it ("Timed out"). In
+    between the body believed it spoke and acted. A boat is set down by
+    looking at the place and using the item (`launch`). And the body now
+    watches its own writer: when it breaks, it closes the connection at once
+    and says why, instead of going on as a ghost.
 
-## What is not there yet
+## Limits
 
-- The MCPL toolset runtime: one `world` toolset whose opening is `join`,
-  instead of a static tool list.
-- MCPL pushes waking a Claude Code session. The bridge forwards them, but the
-  session has to be started with the bridge's channel flag for them to be
-  shown, and that has not been tried. The bell does the job without it.
-- `eat`, `attack` and `use_block` are written but have not been played with.
-  (Dying has, by now.)
-- The body's legs do not know that an open hatch over a ladder is a rung;
-  that climb is done by hand through `run_js`.
-- From behind a closed door `build` calls every cell out of reach. Going
-  through the door first (`pass_door`) mends it.
-- When the pockets are full nothing more is picked up, and `collect` only
-  says "picked up: nothing yet".
-- `build` wants dirt for its scaffolding even when spare cobblestone is
-  carried, and `craft` does not know that charcoal will do where a recipe
-  names coal. `craft` also makes no in-between things: asked for sticks with
-  logs but too few planks in the pockets, it says only that it could not.
-- `sail` knows open water only: on ice it would run a boat aground, and in
-  front of a bar of land across a lake it went to and fro for a minute
-  without ending. Getting out of a boat at the edge of ice drops the body
-  into the water, where it stays until told to walk.
-- `follow` goes down with whoever it follows: after a player sinking in a
-  lake it went under until its air ran low. And a walk of my own in
-  `run_js` is no job to the body, so the go-to-bed habit takes it over at
-  nightfall.
-- `give` on ice: the thing tossed slides away. A boat is set down on ice by
-  looking at the ice and using the item; the library's `placeEntity` fails.
-- There are no tools yet for a cartography table or for hanging things in
-  item frames; both were done by hand through `run_js` (open the table,
-  click the map and a paper into its two slots, take the result; use the
-  frame on the wall block, then the map on the frame).
-- `collect` leaves the tops of some trees hanging when it cannot climb to
-  them, and says which.
-- In pictures the body's eyes draw no armour, and an item frame is a plain
-  grey box, whatever hangs in it.
-- Gathering for a design. `build_design` wants every item in the inventory
-  first; working out what to mine, smelt and craft for a bill of materials,
-  and doing it, is still the mind's job, tool by tool. There is no smelting
-  tool yet.
-- In pictures: no particles (smoke, rain streaks), signs have no writing,
-  banners and heads are not drawn, and the rarer creatures are plain boxes of
-  their size. Clouds are drawn but can never be where the game has them.
+What a user of this body will meet, as it stands. Not a list of plans.
+
+- The legs do not know that an open hatch over a ladder is a rung.
+- `build` scaffolds with dirt and nothing else, and from behind a closed door
+  it calls every cell out of reach: go through the door first.
+- `craft` makes what is missing one step back (planks from the logs it
+  carries, sticks from planks) and no further, and it does not put charcoal
+  where a recipe names coal. It says what it lacks.
+- `build_design` wants every item in the inventory first. There is no
+  smelting tool.
+- `sail` steers on open water only.
+- `follow` goes where the one it follows goes, under water too; the breath
+  reflex then takes it up for air.
+- The locator bar does not see into another world (the Nether from the
+  overworld).
+- `eat` and `attack` are written and have hardly been played with: the
+  world they grew up in is on peaceful.
+- In pictures: no armour on players, no particles, no writing on signs, no
+  banners or heads; an item frame and the rarer creatures are plain boxes;
+  clouds are drawn but never where the game has them.
 
 ## Tests
 
