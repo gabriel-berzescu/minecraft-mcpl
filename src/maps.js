@@ -43,6 +43,7 @@ export class MapSheet {
     this.colors = new Uint8Array(SIDE * SIDE);
     this.markers = [];
     this.whole = false; // a full sheet has arrived at least once
+    this.bounds = null; // where it lies in the world, once that has been worked out
   }
 
   /** One `map` packet from the server. */

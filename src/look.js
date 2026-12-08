@@ -263,7 +263,7 @@ export function sketch(bot, r = 8) {
 }
 
 /** The full look. */
-export function describe(bot, { radius = 24, map = false } = {}) {
+export function describe(bot, { radius = 24, map = false, online: onlineWhere = null } = {}) {
   const me = bot.entity.position;
   const feet = bot.blockAt(me, false);
   const under = bot.blockAt(me.offset(0, -1, 0), false);
@@ -283,7 +283,8 @@ export function describe(bot, { radius = 24, map = false } = {}) {
 
   const { players, creatures, items } = peopleAndCreatures(bot, Math.max(radius, 32));
   lines.push(`Players near: ${players.length ? players.join('; ') : 'none'}.`);
-  const online = Object.keys(bot.players ?? {}).filter((n) => n !== bot.username);
+  // With where each one is when I do not see them, if the body knows (the locator bar).
+  const online = onlineWhere ?? Object.keys(bot.players ?? {}).filter((n) => n !== bot.username);
   lines.push(`Online besides me: ${online.length ? online.join(', ') : 'nobody'}.`);
   lines.push(`Creatures: ${creatures.length ? creatures.join('; ') : 'none'}.`);
   if (items.length) lines.push(`On the ground: ${items.slice(0, 8).join('; ')}.`);

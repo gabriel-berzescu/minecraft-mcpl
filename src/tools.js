@@ -48,7 +48,7 @@ export function buildTools({ body, events, getFace, config }) {
         await sleep(600);
         const bot = body.need();
         const note = login.note ? `${login.note}\n` : '';
-        return `I am in the world at ${body.server} as ${bot.username}.\n${note}${describe(bot)}`;
+        return `I am in the world at ${body.server} as ${bot.username}.\n${note}${describe(bot, { online: body.othersWhere() })}`;
       },
     },
     {
@@ -68,7 +68,7 @@ export function buildTools({ body, events, getFace, config }) {
         const push = getFace().whyNoPush();
         const pushLine = push ? `World events cannot wake me here (${push}); they come with tool results and wait.` : 'World events can be pushed to wake me.';
         if (!body.inWorld) return `Not in the world (${body.state}). Configured server: ${config.host}:${config.port}, name ${config.username}.\n${pushLine}`;
-        const others = body.others();
+        const others = body.othersWhere();
         return `In the world at ${body.server} as ${body.bot.username}. ${where()}\nOnline besides me: ${others.join(', ') || 'nobody'}.\n${pushLine}`;
       },
     },
@@ -78,7 +78,7 @@ export function buildTools({ body, events, getFace, config }) {
       inputSchema: obj({ radius: num('How far to search for notable blocks, in blocks. Default 24, at most 64.'), map: bool('Add the top-down sketch.') }),
       async run(a) {
         const bot = body.need();
-        return describe(bot, { radius: Math.min(64, Math.max(4, a.radius ?? 24)), map: !!a.map });
+        return describe(bot, { radius: Math.min(64, Math.max(4, a.radius ?? 24)), map: !!a.map, online: body.othersWhere() });
       },
     },
     {

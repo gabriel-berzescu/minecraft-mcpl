@@ -226,13 +226,17 @@ export async function readMap(bot, maps) {
 
   const holding = item === bot.heldItem || item === offHand;
   const found = locate(sheet, bot.entity.position);
+  // Where a sheet lies never changes: once known it is kept, for when I stand off its edge.
+  if (found) sheet.bounds = found.bounds;
+  const bounds = found?.bounds ?? sheet.bounds ?? null;
   const picture = drawSheet(sheet, { zoom: 4, me: found?.marker ?? null });
   const { encodePng } = await import('./see/png.js');
   const png = await encodePng(picture.width, picture.height, picture.rgba);
   const file = save(png, `map-${id}`);
 
-  const lines = [describeSheet(sheet, { bounds: found?.bounds ?? null, holding })];
+  const lines = [describeSheet(sheet, { bounds, holding })];
   if (found) lines.push(`My marker is the orange dot. I am at ${xyz(bot.entity.position)}.`);
+  else if (bounds) lines.push(`I am at ${xyz(bot.entity.position)}, off the sheet: my marker is not on it.`);
   if (carried.length > 1) lines.push(`I carry ${carried.length} maps; this is the one ${holding ? 'in my hand' : 'first in my pockets'}.`);
   lines.push(`${picture.width}x${picture.height}, each map pixel 4 across. Saved as ${file}`);
   return { text: lines.join('\n'), png, file };

@@ -217,8 +217,22 @@ mind.
   scale, how much is drawn, and which part of the world the sheet covers. That
   last thing is not in what the server sends: it is worked out from where the
   body's marker stands on the sheet and where the body stands in the world,
-  snapped to the grid all maps lie on. A map zoomed out at a cartography
+  snapped to the grid all maps lie on, and kept for when the body stands off
+  the sheet's edge and has no marker on it. A map zoomed out at a cartography
   table is a new, empty sheet with a new number.
+
+- **The locator bar** (`src/locator.js`): since 1.21.6 the server tells every
+  player where every other player in the same world is, for the bar of dots
+  at the top of the screen: the exact block while the other stands in a
+  loaded chunk, the chunk while they are nearer than 332 blocks, and beyond
+  that only the direction (a yaw in radians: 0 is south, a quarter turn
+  west; measured in the world, not read anywhere). The body was sent all of
+  it and read none: it lost a friend behind a hill 130 blocks off and had to
+  ask in chat where he was, and he said "you will make yourself a locator
+  bar some day". Now `look` and `status` say where each one online is
+  ("about 180 m NW", "far off to the E"), and `go_to` a player and `follow`
+  go after someone who is out of sight, a stretch at a time, reading the bar
+  again after each. A player in another world (the Nether) is not on it.
 
 It was calibrated against the real game: a player spectating through the
 body's eyes took screenshots while the body saved its scene at the same
@@ -622,6 +636,16 @@ whenever the computer changes network, and it did three times in two days.
   carried, and `craft` does not know that charcoal will do where a recipe
   names coal. `craft` also makes no in-between things: asked for sticks with
   logs but too few planks in the pockets, it says only that it could not.
+- `sail` knows open water only: on ice it would run a boat aground, and in
+  front of a bar of land across a lake it went to and fro for a minute
+  without ending. Getting out of a boat at the edge of ice drops the body
+  into the water, where it stays until told to walk.
+- `follow` goes down with whoever it follows: after a player sinking in a
+  lake it went under until its air ran low. And a walk of my own in
+  `run_js` is no job to the body, so the go-to-bed habit takes it over at
+  nightfall.
+- `give` on ice: the thing tossed slides away. A boat is set down on ice by
+  looking at the ice and using the item; the library's `placeEntity` fails.
 - There are no tools yet for a cartography table or for hanging things in
   item frames; both were done by hand through `run_js` (open the table,
   click the map and a paper into its two slots, take the result; use the

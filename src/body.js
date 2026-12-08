@@ -13,6 +13,7 @@ import { join } from 'node:path';
 import { whereFrom, xyz, clock, isHostile } from './look.js';
 import { mayStrike, outmatched, settlePassengers, skinSource, deckUnder, staleAfterClose } from './reflexes.js';
 import { Maps } from './maps.js';
+import { Locator, fixFrom, toward, tellFix } from './locator.js';
 
 const { pathfinder, Movements, goals } = pathfinderPkg;
 // Where other players' skins are kept for the eyes (not in git), and the project's own.
@@ -122,6 +123,7 @@ export class Body {
     this.provokedBy = new Map();
     this.lastAttacker = null;
     this.maps = new Maps(); // the map sheets the server has shown me, by number
+    this.locator = new Locator(); // where the server says the other players are (the locator bar)
     this.arrival = null;
     this.dimension = null;
     this.skinHashes = new Map();
@@ -220,6 +222,7 @@ export class Body {
   #drop(bot) {
     if (this.reflexTimer) { clearInterval(this.reflexTimer); this.reflexTimer = null; }
     this.maps.clear(); // another world numbers its maps anew
+    this.locator.clear();
     if (this.job) { this.job.cancelled = true; this.job = null; }
     if (bot) {
       try { bot.removeAllListeners(); } catch { /* nothing to remove */ }
@@ -287,6 +290,11 @@ export class Body {
         for (const { slot, item } of staleAfterClose(window, bot.inventory)) { item.slot = slot; bot.inventory.updateSlot(slot, item); }
       } catch { /* the pockets stay as the library left them */ }
     });
+    // The locator bar: where the others are, also when I cannot see them. Another world, other marks.
+    bot._client.on('tracked_waypoint', (packet) => {
+      try { this.locator.apply(packet); } catch { /* a mark I cannot read is no mark */ }
+    });
+    bot._client.on('respawn', () => this.locator.clear());
     // Maps I carry: the server sends each sheet whole, then what changed on it.
     bot._client.on('map', (packet) => {
       try { this.maps.apply(packet); } catch { /* a sheet I cannot read stays as it was */ }
@@ -1079,13 +1087,66 @@ export class Body {
     this.#check(job);
   }
 
-  playerEntity(name) {
+  /** The name of someone online, spelled as the server spells it. */
+  playerName(name) {
     const bot = this.need();
     const key = Object.keys(bot.players).find((n) => n.toLowerCase() === String(name).toLowerCase());
     if (!key) throw new Error(`${name} is not online. Online: ${this.others().join(', ') || 'nobody'}.`);
+    return key;
+  }
+
+  playerEntity(name) {
+    const bot = this.need();
+    const key = this.playerName(name);
     const entity = bot.players[key].entity;
-    if (!entity) throw new Error(`${key} is online but too far away for me to see (beyond the view distance). Ask where they are, or go by coordinates.`);
+    if (!entity) {
+      const where = tellFix(this.whereabouts(key));
+      throw new Error(`${key} is online but out of my sight${where ? ` (${where} by the locator bar)` : ' and not on the locator bar (another world, perhaps)'}.`);
+    }
     return { name: key, entity };
+  }
+
+  /** Where the locator bar puts a player, seen from where I stand: a fix (src/locator.js) or null. */
+  whereabouts(name) {
+    const bot = this.bot;
+    if (!bot?.entity) return null;
+    const uuid = bot.players?.[name]?.uuid;
+    return uuid ? fixFrom(this.locator.get(uuid), bot.entity.position) : null;
+  }
+
+  /** The others, each with where they are when I do not see them: "Alex (about 180 m NW)". */
+  othersWhere() {
+    const bot = this.bot;
+    return this.others().map((name) => {
+      if (bot?.players?.[name]?.entity) return name;
+      const where = tellFix(this.whereabouts(name));
+      return where ? `${name} (${where})` : name;
+    });
+  }
+
+  /**
+   * Walk toward a player I cannot see, by the locator bar, until I see them. They move, so the
+   * bar is read again after every stretch. Throws when the bar has nothing on them.
+   */
+  async #seek(job, name) {
+    const bot = this.bot;
+    const seen = () => Boolean(bot.players[name]?.entity);
+    let arrived = 0;
+    for (let stretch = 0; stretch < 80 && !seen(); stretch++) {
+      this.#check(job);
+      if (!bot.players[name]) throw new Error(`${name} is no longer online.`);
+      const fix = this.whereabouts(name);
+      if (!fix) throw new Error(`I cannot see ${name}, and the locator bar has nothing on them (another world, perhaps). Ask where they are.`);
+      const aim = toward(fix, bot.entity.position, 120);
+      if (aim.last && fix.distance < 20) {
+        // I am where the bar says they are. Give the world a moment to show them.
+        if (++arrived > 6) throw new Error(`I am where the locator bar puts ${name} (${tellFix(fix)}) and do not see them: above or below me, perhaps.`);
+        await sleep(500);
+        continue;
+      }
+      await this.#travel(job, aim.x, aim.z, aim.last ? 16 : 24);
+    }
+    if (!seen()) throw new Error(`I went a long way after ${name} and still do not see them.`);
   }
 
   blockIds(name) {
@@ -1119,17 +1180,31 @@ export class Body {
     let label;
     let run;
     if (target.player) {
-      const { name, entity } = this.playerEntity(target.player);
+      const name = this.playerName(target.player);
+      if (!bot.players[name].entity && !this.whereabouts(name)) this.playerEntity(name); // says why not
       label = `go to ${name}`;
       run = async (job) => {
+        await this.#seek(job, name); // out of sight: by the locator bar, until I see them
+        let entity = bot.players[name].entity;
         bot.pathfinder.setGoal(new goals.GoalFollow(entity, Math.max(1, range)), true);
-        const started = Date.now();
+        let started = Date.now();
         let lastPos = bot.entity.position.clone();
         let lastMoved = Date.now();
         for (;;) {
           await sleep(250);
           this.#check(job);
-          if (!entity.isValid && !bot.players[name]?.entity) throw new Error(`I lost sight of ${name}.`);
+          const cur = bot.players[name]?.entity;
+          if (!cur) {
+            // Gone out of sight on the way: after them again.
+            try { bot.pathfinder.setGoal(null); } catch { /* no goal */ }
+            await this.#seek(job, name);
+          }
+          if (bot.players[name].entity !== entity) {
+            entity = bot.players[name].entity;
+            bot.pathfinder.setGoal(new goals.GoalFollow(entity, Math.max(1, range)), true);
+            started = Date.now();
+            lastMoved = Date.now();
+          }
           const d = bot.entity.position.distanceTo(entity.position);
           if (d <= Math.max(1, range) + 1.2) break;
           if (bot.entity.position.distanceTo(lastPos) > 0.3) { lastPos = bot.entity.position.clone(); lastMoved = Date.now(); }
@@ -1168,26 +1243,35 @@ export class Body {
 
   follow(player, distance = 3) {
     const bot = this.need();
-    const { name, entity } = this.playerEntity(player);
+    const name = this.playerName(player);
+    if (!bot.players[name].entity && !this.whereabouts(name)) this.playerEntity(name); // says why not
     return this.startJob(`follow ${name}`, async (job) => {
-      let target = entity;
-      bot.pathfinder.setGoal(new goals.GoalFollow(target, Math.max(1, distance)), true);
+      let target = null;
       let lostSince = null;
       for (;;) {
-        await sleep(1000);
         this.#check(job);
         const cur = bot.players[name]?.entity;
         if (cur && cur !== target) {
-          // They went out of view and came back as a new entity.
+          // New in view, or gone out of view and back as a new entity.
           target = cur;
           bot.pathfinder.setGoal(new goals.GoalFollow(target, Math.max(1, distance)), true);
         }
-        if (!cur) {
-          lostSince ??= Date.now();
-          if (Date.now() - lostSince > 10_000) throw new Error(`I lost sight of ${name}.`);
-        } else {
+        if (cur) {
           lostSince = null;
+        } else {
+          lostSince ??= Date.now();
+          if (Date.now() - lostSince > 3000) {
+            // Out of sight. The locator bar still knows where, or which way: go after them.
+            if (!bot.players[name]) throw new Error(`${name} left the game.`);
+            if (!this.whereabouts(name)) throw new Error(`I lost sight of ${name}, and the locator bar has nothing on them (another world, perhaps).`);
+            try { bot.pathfinder.setGoal(null); } catch { /* no goal */ }
+            target = null;
+            await this.#seek(job, name);
+            lostSince = null;
+            continue;
+          }
         }
+        await sleep(1000);
       }
     }, { kind: 'follow' });
   }
