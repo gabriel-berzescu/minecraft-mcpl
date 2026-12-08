@@ -655,6 +655,14 @@ What a user of this body will meet, as it stands. Not a list of plans.
 - `build_design` wants every item in the inventory first. There is no
   smelting tool.
 - `sail` steers on open water only.
+- A long way on foot follows the ground wherever it leads. It walked down
+  into a ravine forty blocks deep and found no way out without digging; and
+  with digging allowed and no height in the target it went on down through
+  the caves to the bottom of the world. For a far place: no `dig` without a
+  `y`, and a point to pass through where a ravine is known.
+- In `run_js` a loop that never waits starves the connection: the body
+  cannot answer the server while my own code holds it, and thirty seconds
+  of that is a drop ("Timed out").
 - `follow` goes where the one it follows goes, under water too; the breath
   reflex then takes it up for air.
 - The locator bar does not see into another world (the Nether from the
