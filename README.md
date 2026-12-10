@@ -149,9 +149,12 @@ failed took it nowhere (it is shut in), a gate counts across a whole field,
 each is tried in turn, a wrong one is given up after three seconds, and only
 one it has been through is crossed off. Going to a player or following one
 passes doors the same way, once their heels have led nowhere for a few
-seconds. A long way that begins shut in (a door or a gate by the body and no
-way planned out) tries the door first, instead of walking two legs at the
-wall. And a closed door is a thin slab on one edge of its cell: from the
+seconds. A long way that begins shut in tries the door first, instead of
+walking two legs at the wall. Shut in means a door or a gate by the body and
+no way to get twelve blocks off in any direction. (It first meant "no way
+toward the mark", and then a hill or the sea in that one direction counted as
+walls: from its own doorstep the body went in through the door and stayed.)
+And a closed door is a thin slab on one edge of its cell: from the
 other side a body walks half a block into that cell, and there the door code
 used to pick the wrong side to line up on; it knows the case now.
 
@@ -175,12 +178,22 @@ has got no nearer for four seconds. It also ends when a quarter of a minute
 has taken it less than ten blocks: in front of a bar of land across a lake
 the helm turned left, then right, then left, for a minute, with a passenger
 laughing. A boat on ice it refuses to steer, in words: a boat runs many
-times faster there than this helm can hold. Getting out far from a shore
-leaves the body standing on the boat; see problem 14 below. Getting out
-beside ice or a quay can drop it into the water, and then it climbs out by
-itself. A walk that starts in the
-water and finds no way has a hop onto a stone level with the surface to try;
-that one is written and has not yet been seen to fire.
+times faster there than this helm can hold.
+
+The server has the last word on where a boat is. When it will not take a
+move it sends the boat's true place back, and the helm listens: it starts
+again from there, tries wider turns for a while, and after six seconds of
+refusals it ends and says that the server holds the boat. Before, it sailed
+on in its own head and reported a harbour it never reached. A boat broken
+under the body (by a friend, when it went round in circles) is known to be
+gone; the library went on believing it sat in it.
+
+Getting out leaves the body standing on the boat (see problem 14 below), and
+no walk can begin from a deck. So it goes on by hand: onto the shore if one
+lies within five blocks, and otherwise off the deck into the water, where a
+walk can begin swimming. A walk that starts in the water and finds no way
+has a hop onto a stone level with the surface to try; that one is written
+and has not yet been seen to fire.
 
 No leap of faith: the pathfinder counts a drop of any height as one cheap
 step when it sees water at the bottom. On the way down from a tower's gallery
@@ -654,7 +667,14 @@ What a user of this body will meet, as it stands. Not a list of plans.
   where a recipe names coal. It says what it lacks.
 - `build_design` wants every item in the inventory first. There is no
   smelting tool.
-- `sail` steers on open water only.
+- `sail` steers on open water only. Twice, on open water, the server
+  refused every move of the boat toward one side and I did not find what
+  stood there; from two blocks away the same water was free. The helm now
+  says so when it happens, and that is all it knows.
+- On a ladder set one block up a wall, from the bottom of a pit, the legs
+  stood still: the first rung wants a jump they do not make.
+- The body finds blocks through stone (`collect`, `look`, the ores it
+  lists). In a survival world that is x-ray; say so to those you play with.
 - A long way on foot follows the ground wherever it leads. It walked down
   into a ravine forty blocks deep and found no way out without digging; and
   with digging allowed and no height in the target it went on down through

@@ -309,6 +309,14 @@ export class Body {
         for (const { slot, item } of staleAfterClose(window, bot.inventory)) { item.slot = slot; bot.inventory.updateSlot(slot, item); }
       } catch { /* the pockets stay as the library left them */ }
     });
+    // A boat broken under me (by a friend, when I went round in circles) is gone, but the library
+    // goes on believing I sit in it, and then nothing that begins with a boat can begin.
+    bot.on('entityGone', (entity) => {
+      if (bot.vehicle && entity?.id === bot.vehicle.id) {
+        bot.vehicle = null;
+        bot.emit('dismount', entity);
+      }
+    });
     // The locator bar: where the others are, also when I cannot see them. Another world, other marks.
     bot._client.on('tracked_waypoint', (packet) => {
       try { this.locator.apply(packet); } catch { /* a mark I cannot read is no mark */ }
@@ -1126,9 +1134,11 @@ export class Body {
       const p = bot.entity.position;
       const d = Math.hypot(x - p.x, z - p.z);
       if (d < 1) return false;
-      const step = Math.min(24, d);
-      const goal = new goals.GoalNearXZ(p.x + (x - p.x) / d * step, p.z + (z - p.z) / d * step, 3);
-      return bot.pathfinder.getPathTo(bot.pathfinder.movements, goal, 1200).status !== 'success';
+      // Shut in means I cannot get away from here at all: twelve blocks off in any direction.
+      // (Asking for a way toward the mark took a hill or the sea in that one direction for
+      // walls, and sent me in through my own door from the doorstep.)
+      const away = new goals.GoalInvert(new goals.GoalNear(p.x, p.y, p.z, Math.min(12, d)));
+      return bot.pathfinder.getPathTo(bot.pathfinder.movements, away, 1200).status !== 'success';
     } catch {
       return false;
     }
@@ -2333,12 +2343,17 @@ export class Body {
       }
     }
     if (!best) return false;
+    // On ground means on a block: a boat's deck holds me up too, and is not the shore.
+    const standing = () => {
+      const p = bot.entity.position;
+      return bot.entity.onGround && !bot.entity.isInWater && solid(Math.floor(p.x), Math.floor(p.y - 0.5), Math.floor(p.z));
+    };
     const end = Date.now() + 7000;
     try {
       while (Date.now() < end) {
         this.#check(job);
         const p = bot.entity.position;
-        if (bot.entity.onGround && !bot.entity.isInWater && p.y >= wy + 0.95) return true;
+        if (standing() && p.y >= wy + 0.95) return true;
         await bot.lookAt(new Vec3(best.x, p.y + 1.62, best.z), true);
         bot.setControlState('forward', true);
         bot.setControlState('jump', true);
@@ -2347,7 +2362,7 @@ export class Body {
     } finally {
       bot.clearControlStates();
     }
-    return bot.entity.onGround && !bot.entity.isInWater;
+    return standing();
   }
 
   // ---------------------------------------------------------------- boats
@@ -2459,7 +2474,7 @@ export class Body {
     const tx = Number(x);
     const tz = Number(z);
     if (!Number.isFinite(tx) || !Number.isFinite(tz)) throw new Error('Say where: x and z.');
-    const y = boat.position.y;
+    let y = boat.position.y;
     const level = Math.floor(y);
     const keel = bot.blockAt(new Vec3(Math.floor(boat.position.x), Math.floor(y - 0.3), Math.floor(boat.position.z)), false);
     if (keel && /ice$/.test(keel.name)) throw new Error('The boat sits on ice. I do not steer on ice: a boat runs many times faster there than my helm can hold. Someone else can steer, or the boat goes onto open water first.');
@@ -2491,11 +2506,35 @@ export class Body {
       let bestAt = Date.now();
       let anchor = { x: px, z: pz, at: Date.now() };
       let toAndFro = false;
+      // The server has the last word on where the boat is. When it will not take a move it
+      // sends the boat's true place back; a helm that does not listen sails on in its own head
+      // and reports a harbour it never reached (2026-12-10: twice, on open water).
+      let said = null;
+      let shy = 0;
+      let shyUntil = 0;
+      let heldSince = 0;
+      let held = false;
+      const hear = (p) => { said = { x: p.x, y: p.y, z: p.z }; };
+      bot._client.on('vehicle_move', hear);
       const started = Date.now();
       try {
         for (;;) {
           this.#check(job);
           if (!bot.vehicle) throw new Error(`I am no longer in the boat, at ${Math.floor(px)} ${Math.floor(pz)}.`);
+          if (said) {
+            px = said.x; pz = said.z; y = said.y;
+            boat.position.set(px, y, pz);
+            bot.entity.position.set(px, y - 0.41, pz);
+            said = null;
+            // Something I cannot see is in the way on this heading: try wider turns for a while.
+            shy = Math.min(shy + 1, 6);
+            shyUntil = Date.now() + 1500;
+            if (!heldSince) heldSince = Date.now();
+            else if (Date.now() - heldSince > 6000) { held = true; break; }
+          } else if (Date.now() > shyUntil) {
+            shy = 0;
+            heldSince = 0;
+          }
           const left = Math.hypot(tx - px, tz - pz);
           if (left < 3) break;
           // In front of a bar of land the helm turned left, then right, then left, for a minute,
@@ -2512,6 +2551,7 @@ export class Body {
           let a = null;
           let unknown = false;
           for (const turn of [0, 0.35, -0.35, 0.7, -0.7, 1.05, -1.05, 1.4, -1.4, 1.75, -1.75, 2.2, -2.2]) {
+            if (shy && Math.abs(turn) < shy * 0.35) continue;
             const c = clear(px, pz, want + turn * side);
             if (c === true) { a = want + turn * side; if (turn) side = Math.sign(turn * side); break; }
             if (c === null && turn === 0) unknown = true;
@@ -2536,13 +2576,14 @@ export class Body {
           if (Date.now() - started > 20 * 60_000) throw new Error('Twenty minutes at sea and not there.');
         }
       } finally {
+        bot._client.removeListener('vehicle_move', hear);
         try {
           bot._client.write('steer_boat', { leftPaddle: false, rightPaddle: false });
           bot._client.write('player_input', { inputs: idle });
         } catch { /* gone */ }
       }
       const off = Math.round(Math.hypot(tx - px, tz - pz));
-      const how = off < 4 ? 'at the mark' : toAndFro ? `${off} m from the mark: land lies across the way and I found no water round it` : `${off} m from the mark, where the water ends`;
+      const how = off < 4 ? 'at the mark' : held ? `${off} m from the mark: the server will not let the boat move from here, though I see open water (something I cannot see is in its way)` : toAndFro ? `${off} m from the mark: land lies across the way and I found no water round it` : `${off} m from the mark, where the water ends`;
       return `The boat is at ${Math.floor(px)} ${Math.floor(pz)}, ${how}, after ${Math.round((Date.now() - started) / 1000)} s`;
     }, { kind: 'walk' });
   }
@@ -2568,12 +2609,27 @@ export class Body {
       bot.emit('dismount', boat);
       bot.entity.position.set(boat.position.x, boat.position.y + 0.6, boat.position.z);
     }
-    // Beside ice or a quay I land in the water. Out of it by hand, as a swimmer would.
+    // Beside ice or a quay I land in the water; on open water I am left standing on the deck,
+    // where no walk can begin. Either way, out by hand, as a swimmer would.
     await until(() => bot.entity.isInWater || bot.entity.onGround, 1500);
-    if (bot.entity.isInWater) {
+    const afloat = () => {
+      const p = bot.entity.position;
+      return bot.entity.isInWater || bot.blockAt(new Vec3(Math.floor(p.x), Math.floor(p.y - 0.5), Math.floor(p.z)), false)?.name === 'water';
+    };
+    if (afloat()) {
       try { await this.#ashore({ cancelled: false }, bot, null); } catch { /* afloat, then */ }
     }
-    return `I am out of the boat, at ${xyz(bot.entity.position)}${bot.entity.isInWater ? ', in the water: nothing to stand on within five blocks' : ''}.`;
+    // No shore within reach, and I still stand on the deck: step off it into the water. A walk
+    // can begin from the water (I swim); from a deck it cannot.
+    if (afloat() && !bot.entity.isInWater) {
+      try {
+        bot.setControlState('forward', true);
+        await until(() => bot.entity.isInWater, 1500);
+      } finally {
+        bot.clearControlStates();
+      }
+    }
+    return `I am out of the boat, at ${xyz(bot.entity.position)}${afloat() ? ', in the water: nothing to stand on within five blocks' : ''}.`;
   }
 
   // ---------------------------------------------------------------- animals and plants
