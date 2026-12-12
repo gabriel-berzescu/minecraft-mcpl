@@ -29,6 +29,7 @@ import minecraftData from 'minecraft-data';
 import { gzipSync, gunzipSync } from 'node:zlib';
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { raining } from './reflexes.js';
 
 const SECTION = 4096;
 
@@ -164,8 +165,8 @@ export function gatherScene(bot, { eye, dir, radius = 128 } = {}) {
     radius,
     time: {
       timeOfDay: bot.time?.timeOfDay ?? 6000,
-      rain: Boolean(bot.isRaining),
-      thunder: Boolean(bot.isRaining) && (bot.thunderState ?? 0) > 0,
+      rain: raining(bot),
+      thunder: raining(bot) && (bot.thunderState ?? 0) > 0,
       moonPhase: bot.time?.moonPhase ?? 0,
     },
     biome: null,

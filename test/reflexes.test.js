@@ -4,7 +4,7 @@ import { mkdtempSync, writeFileSync, copyFileSync, utimesSync, rmSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { NEUTRAL, mayStrike, outmatched, settlePassengers, skinSource, deckUnder, staleAfterClose } from '../src/reflexes.js';
+import { NEUTRAL, mayStrike, outmatched, settlePassengers, skinSource, deckUnder, staleAfterClose, endEveryTick, entityClick, raining } from '../src/reflexes.js';
 import { Textures } from '../src/see/textures.js';
 
 test('the body does not start a fight with what leaves it alone', () => {
@@ -115,4 +115,52 @@ test('a map with a new number is a new item, though the library cannot tell', ()
   const stale = staleAfterClose(window, inventory);
   assert.deepEqual(stale.map((s) => [s.slot, s.item.components[0].data]), [[36, 5]]);
   assert.deepEqual(staleAfterClose({ inventoryStart: 3, inventoryEnd: 39, slots: new Array(39).fill(null) }, inventory), []);
+});
+
+test('a tick ends before every move that follows another, and nothing else changes', () => {
+  const sent = [];
+  const client = { state: 'play', write(name) { sent.push(name); } };
+  let asked = 0;
+  endEveryTick(client, () => { asked++; return true; });
+  client.write('teleport_confirm', {});
+  client.write('position_look', {}); // the first move after joining: nothing before it
+  client.write('chat_message', {});
+  client.write('position', {});
+  client.write('look', {});
+  client.write('vehicle_move', {});
+  assert.deepEqual(sent, ['teleport_confirm', 'position_look', 'chat_message', 'tick_end', 'position', 'tick_end', 'look', 'tick_end', 'vehicle_move']);
+  assert.equal(asked, 1, 'the version is asked once');
+  // A version without the packet, and moves before the world (configuration): left as they were.
+  const old = [];
+  const oldClient = { state: 'play', write(name) { old.push(name); } };
+  endEveryTick(oldClient, () => false);
+  oldClient.write('position', {});
+  oldClient.write('position', {});
+  assert.deepEqual(old, ['position', 'position']);
+  const early = [];
+  const earlyClient = { state: 'configuration', write(name) { early.push(name); } };
+  endEveryTick(earlyClient, () => true);
+  earlyClient.write('flying', {});
+  earlyClient.write('flying', {});
+  assert.deepEqual(early, ['flying', 'flying']);
+});
+
+test('a right-click on an entity is "interact at" and then "interact" where the old packet is spoken', () => {
+  const old = ['target', 'mouse', 'x', 'y', 'z', 'hand', 'sneaking']; // up to 1.21.11
+  const clicks = entityClick(old, 42, { x: 0, y: 0.3, z: 0 });
+  assert.deepEqual(clicks.map(([, p]) => p.mouse), [2, 0], 'where on it first, as the game\'s own client');
+  assert.deepEqual(clicks[0], ['use_entity', { target: 42, mouse: 2, x: 0, y: 0.3, z: 0, hand: 0, sneaking: false }]);
+  assert.deepEqual(clicks[1], ['use_entity', { target: 42, mouse: 0, hand: 0, sneaking: false }]);
+  // 26.1 and later: one packet with the place in it, which the library's own already is.
+  assert.equal(entityClick(['target', 'hand', 'location', 'sneaking'], 42, { x: 0, y: 0, z: 0 }), null);
+});
+
+test('rain is the rain level, not the flag', () => {
+  // As measured on Paper 26.4 through ViaBackwards: clear, raining, cleared.
+  assert.equal(raining({ isRaining: true, rainState: 0 }), false, 'the flag said rain under a clear sky');
+  assert.equal(raining({ isRaining: false, rainState: 1 }), true, 'and no rain in the rain');
+  assert.equal(raining({ isRaining: false, rainState: 0 }), false);
+  assert.equal(raining({ isRaining: true, rainState: 0.01 }), true, 'the first tick of rain beginning');
+  assert.equal(raining({}), false);
+  assert.equal(raining(null), false);
 });

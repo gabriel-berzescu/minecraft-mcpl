@@ -12,6 +12,7 @@ import { gatherScene, lookVector } from './scene.js';
 import { loadDesign, orbit, describePlan } from './designs.js';
 import { Vec3 } from './body.js';
 import { facing, xyz, clock } from './look.js';
+import { raining } from './reflexes.js';
 import { locate, drawSheet, describeSheet } from './maps.js';
 
 const HERE = fileURLToPath(new URL('..', import.meta.url));
@@ -196,7 +197,7 @@ export async function takePicture(bot, { toward, pitch, view = 'eyes', spyglass 
   const tilt = Math.round(me.pitch * 180 / Math.PI);
   const lines = [];
   const how = view === 'eyes' ? (spyglass ? 'Through the spyglass' : 'Through my eyes') : view === 'back' ? 'From behind me' : 'From in front of me, looking back at me';
-  lines.push(`${how}, at ${xyz(me.position)}, facing ${facing(me.yaw)}${Math.abs(tilt) >= 5 ? `, ${Math.abs(tilt)} degrees ${tilt > 0 ? 'up' : 'down'}` : ''}${lookedAt ? ` (toward ${lookedAt})` : ''}. ${clock(bot.time.timeOfDay)}${bot.isRaining ? ', rain' : ''}.`);
+  lines.push(`${how}, at ${xyz(me.position)}, facing ${facing(me.yaw)}${Math.abs(tilt) >= 5 ? `, ${Math.abs(tilt)} degrees ${tilt > 0 ? 'up' : 'down'}` : ''}${lookedAt ? ` (toward ${lookedAt})` : ''}. ${clock(bot.time.timeOfDay)}${raining(bot) ? ', rain' : ''}.`);
   const c = shot.center;
   if (c?.kind === 'block') lines.push(`In the middle: ${c.name} at ${Math.floor(c.x)} ${Math.floor(c.y)} ${Math.floor(c.z)}, ${Math.round(c.distance)} m away.`);
   else if (c?.kind === 'entity') lines.push(`In the middle: ${c.name}, ${Math.round(c.distance)} m away.`);

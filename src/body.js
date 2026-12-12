@@ -11,7 +11,7 @@ import { mkdirSync, existsSync, writeFileSync, readFileSync, rmSync } from 'node
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { whereFrom, xyz, clock, isHostile } from './look.js';
-import { mayStrike, outmatched, settlePassengers, skinSource, deckUnder, staleAfterClose } from './reflexes.js';
+import { mayStrike, outmatched, settlePassengers, skinSource, deckUnder, staleAfterClose, endEveryTick, entityClick, raining } from './reflexes.js';
 import { Maps } from './maps.js';
 import { Locator, fixFrom, toward, tellFix } from './locator.js';
 
@@ -168,8 +168,11 @@ export class Body {
     this.lastKick = null;
     this.login = { asked: false, done: false, lastAnswer: 0, note: null };
     this.healthKnown = false;
+    this.wasRaining = false; // a server says nothing of the weather on joining when it is fine
     const bot = mineflayer.createBot(opts);
     this.bot = bot;
+    // Every move after the first is preceded by the end of a tick, as a real client's is (Paper 26.4).
+    endEveryTick(bot._client, () => hasPacket(bot, 'tick_end'));
     bot.loadPlugin(pathfinder);
     this.#wire(bot);
     try {
@@ -405,9 +408,15 @@ export class Body {
       if (part === 'dusk') this.events.add('time', 'The sun is setting.');
       else if (part === 'day') this.events.add('time', 'It is morning.');
     });
-    bot.on('rain', () => {
+    // Rain is told by its level, every change of which the library reports. Its rain flag came
+    // the wrong way round on Paper 26.4, and with real rain beginning I said "The rain stopped."
+    bot.on('weatherUpdate', () => {
+      const now = raining(bot);
+      if (now === this.wasRaining) return;
+      this.wasRaining = now;
+      // What the weather is as I arrive is not news; it is noted all the same.
       if (this.state !== 'in-world' || Date.now() - this.spawnedAt < 5000) return;
-      this.events.add('weather', bot.isRaining ? 'It started to rain.' : 'The rain stopped.');
+      this.events.add('weather', now ? 'It started to rain.' : 'The rain stopped.');
     });
     // Morning ends a `wait`, but it is no reason to call a mind that is away.
     bot.on('wake', () => this.events.add('sleep', 'I woke up.', { wake: true, ring: false }));
@@ -626,7 +635,7 @@ export class Body {
       this.bedTries = 0;
     }
 
-    if (!bot.isRaining) { this.rainTries = 0; return; }
+    if (!raining(bot)) { this.rainTries = 0; return; }
     if (!Array.isArray(home.shelter) || this.rainTries >= 3 || idle < 30_000 || !this.#underSky(bot)) return;
     this.lastHabit = now;
     this.rainTries++;
@@ -1091,9 +1100,11 @@ export class Body {
     if (left() > within && this.#shutIn(bot, x, z)) fails = 2;
     for (let leg = 0; leg < 400 && left() > within; leg++) {
       // Two legs with no headway: I may be shut in. A long way that starts behind a door or
-      // inside a fence used to end right here, without the door being tried.
+      // inside a fence used to end right here, without the door being tried. A gate counts
+      // either way; the door beside me only if I am shut in, since a house that stands in the way
+      // is somebody's, and the next leg goes round it.
       if (fails === 2 || fails === 4) {
-        for (const door of this.#doorways(bot, null, tried)) {
+        for (const door of this.#doorways(bot, null, tried, { shutIn: this.#shutIn(bot, x, z) })) {
           try {
             await this.#throughDoor(job, bot, door, { think: 3000 });
             tried.add(door.lower.toString());
@@ -1903,7 +1914,7 @@ export class Body {
           await bot.equip(mine(), 'hand');
           await sleep(250);
           await bot.lookAt(f.entity.position, true);
-          await bot.activateEntity(f.entity);
+          rightClick(bot, f.entity);
           if (!(await until(() => shows(f) === def.name, 2500))) throw new Error(`I used the ${def.name} on the frame at ${xyz(f.cell)} and it did not take it.`);
         } finally {
           this.busyHands = false;
@@ -2286,13 +2297,17 @@ export class Body {
     let swam = false;
     // The nearest untried one by me (I may be shut in) and by where I am going (it may be shut
     // in), each at most once. A gate is looked for across a whole field.
-    // Shut in: the walk that failed took me nowhere. Then the door beside me counts.
-    let from = bot.entity.position.clone();
-    const doors = () => (dest ? this.#doorways(bot, dest, tried, { shutIn: bot.entity.position.distanceTo(from) < 3 }) : []);
+    // The door beside me counts only when I am shut in (#shutIn: no way twelve blocks off). It
+    // used to count whenever the walk that failed took me nowhere, and on 2026-12-12, twice, a
+    // long walk to my lighthouse chest went in at the north door of a friend's house that only
+    // stood in the way, and gave up just inside its closed south door: crossing the room toward
+    // the chest was not "nowhere", so by then the door beside me no longer counted.
+    const doors = (shutIn) => (dest ? this.#doorways(bot, dest, tried, { shutIn }) : []);
     for (let attempt = 0; ; attempt++) {
-      from = bot.entity.position.clone();
       try {
-        await this.#walk(job, goal, { patient: doors().length === 0 });
+        // Any door about, mine or not, and a search that does not find a way quickly is probably
+        // looking at a wall it cannot open.
+        await this.#walk(job, goal, { patient: doors(true).length === 0 });
         return;
       } catch (e) {
         if (job.cancelled || attempt >= 5 || !dest) throw e;
@@ -2302,7 +2317,7 @@ export class Body {
           swam = true;
           if (await this.#ashore(job, bot, dest)) continue;
         }
-        const candidates = doors();
+        const candidates = doors(this.#shutIn(bot, dest.x, dest.z));
         let passed = false;
         this.log(`walk found no way (${e?.name ?? ''} ${e?.message ?? e}); doors to try: ${candidates.map((d) => xyz(d.lower)).join(', ') || 'none'}`);
         for (const door of candidates) {
@@ -2422,7 +2437,7 @@ export class Body {
     }
     if (far() > 3.4) throw new Error(`I could not get to the ${boat.name}: it is ${Math.round(far())} m away at ${xyz(boat.position)}, and something is in the way.`);
     await bot.lookAt(boat.position.offset(0, 0.3, 0), true).catch(() => {});
-    bot.mount(boat);
+    rightClick(bot, boat, new Vec3(0, 0.3, 0));
     if (!(await until(() => !!bot.vehicle, 2500))) throw new Error(`I could not get into the ${boat.name} at ${xyz(boat.position)}, from ${far().toFixed(1)} m.`);
     const first = (boat.passengers ?? [])[0];
     const steering = !first || first === bot.entity || first.id === bot.entity.id;
@@ -2688,7 +2703,7 @@ export class Body {
           await bot.equip(this.carried('shears')[0], 'hand');
           await sleep(120);
           await bot.lookAt(sheep.position.offset(0, 0.8, 0), true);
-          await bot.useOn(sheep);
+          rightClick(bot, sheep, new Vec3(0, 0.8, 0));
           await sleep(700);
         } finally {
           this.busyHands = false;
@@ -2866,6 +2881,28 @@ function stringCompound(obj) {
   }
   parts.push(Buffer.from([0x00]));
   return Buffer.concat(parts);
+}
+
+/** Does this version have a serverbound packet of that name (in the play state)? */
+function hasPacket(bot, name) {
+  try {
+    return Object.values(bot.registry.protocol.play.toServer.types.packet[1][0].type[1].mappings).includes(name);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Right-click an entity (get into a boat, hang something in a frame, shear a sheep) the way the
+ * game's own client does: see entityClick. Where this version's packet already carries the place
+ * (26.1 and later), the library's own is the right one.
+ * @param at where on it, from its feet; the middle of it if not given
+ */
+function rightClick(bot, entity, at = new Vec3(0, (entity.height ?? 0.6) / 2, 0)) {
+  const fields = bot.registry.protocol?.play?.toServer?.types?.packet_use_entity?.[1]?.map((f) => f.name) ?? [];
+  const packets = entityClick(fields, entity.id, at);
+  if (!packets) { bot.useOn(entity); return; }
+  for (const [name, params] of packets) bot._client.write(name, params);
 }
 
 /** The serverbound custom_click_action packet id for this version and state, from the protocol data. */

@@ -1,5 +1,7 @@
 // Senses: the world around the body, as text a mind can read quickly.
 
+import { raining } from './reflexes.js';
+
 const WINDS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
 
 /** Compass wind of a horizontal offset. North is -Z, east is +X. */
@@ -271,7 +273,7 @@ export function describe(bot, { radius = 24, map = false, online: onlineWhere = 
   const biome = biomeName(bot, feet);
   const dim = String(bot.game?.dimension ?? 'overworld').replace('minecraft:', '');
   lines.push(`At ${xyz(me)} in the ${dim}${biome ? `, ${biome}` : ''}, facing ${facing(bot.entity.yaw)}.`);
-  const weather = bot.thunderState > 0 ? 'thunderstorm' : bot.isRaining ? 'rain' : 'clear';
+  const weather = raining(bot) ? (bot.thunderState > 0 ? 'thunderstorm' : 'rain') : 'clear';
   const sky = skyAbove(bot, me);
   const light = lightAt(bot, feet, sky);
   const above = sky === 'open' ? 'Open sky above.' : sky === 'leaves' ? 'Under trees.' : 'Under a roof or underground.';

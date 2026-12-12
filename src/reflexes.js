@@ -114,3 +114,60 @@ export function skinSource(skinData) {
   if (!hash) return null;
   return { url: `https://textures.minecraft.net/texture/${hash}`, hash, slim: skinData.model === 'slim' };
 }
+
+/** The packets that carry a move of the player's own. */
+export const MOVES = new Set(['position', 'position_look', 'look', 'flying', 'vehicle_move']);
+
+/**
+ * End every tick, as the game's own client does. Since 1.21.2 a client sends tick_end at the end
+ * of each tick, and the library never sends it. Paper 1.21.11 did not mind. Paper 26.4 takes one
+ * move per client tick, and the second position packet after joining was "Invalid move player
+ * packet received": out of the world a second after coming in (2026-12-12, through ViaBackwards
+ * 5.13.0, as 1.21.11 and as 26.1 alike). So a tick_end goes out before every move that follows
+ * another one. Wraps the client's write.
+ * @param client the library's client: { write, state }
+ * @param canEnd () => whether this version has the packet at all (asked once)
+ */
+export function endEveryTick(client, canEnd) {
+  const write = client.write.bind(client);
+  let can = null;
+  let moved = false;
+  client.write = (name, params) => {
+    if (MOVES.has(name)) {
+      can ??= Boolean(canEnd());
+      if (moved && can && client.state === 'play') write('tick_end', {});
+      moved = true;
+    }
+    return write(name, params);
+  };
+}
+
+/**
+ * The packets that right-click an entity the way the game's own client does, or null when the
+ * library's own packet is the right one. Up to 1.21.11 a right-click is two packets: "interact
+ * at" (where on it) and then "interact". Since 26.1 it is one, with the place in it, and
+ * ViaBackwards makes that one from "interact at" and drops the plain "interact". The library
+ * sends only the plain one, so on Paper 26.4 nothing happened: I could not get into a boat from
+ * 2.9 m (2026-12-12). Item frames and shearing go the same way.
+ * @param fields the names of the fields of this version's use_entity packet
+ * @param target the entity's id
+ * @param at     where on it, from its feet: { x, y, z }
+ */
+export function entityClick(fields, target, at) {
+  if (!fields.includes('mouse')) return null;
+  return [
+    ['use_entity', { target, mouse: 2, x: at.x, y: at.y, z: at.z, hand: 0, sneaking: false }],
+    ['use_entity', { target, mouse: 0, hand: 0, sneaking: false }],
+  ];
+}
+
+/**
+ * Is rain falling? By the rain level alone, which is what the game's own client draws rain by.
+ * On Paper 26.4 "start raining" and "stop raining" came the wrong way round: the flag said rain
+ * under a clear sky, from the moment I joined, and turned off when real rain began, while the
+ * level went 0, 1, 0 with the weather (2026-12-12). The body said "rain" in the sunshine, and its
+ * habit would have taken it indoors for nothing.
+ */
+export function raining(bot) {
+  return (bot?.rainState ?? 0) > 0;
+}

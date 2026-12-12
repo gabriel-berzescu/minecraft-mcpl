@@ -144,16 +144,22 @@ Fence gates are doors too, one block high. From a cottage inside a fenced
 field to a bed in another house is door, gate, door, and one call. Which one
 to try is not the nearest in a straight line: outside a fence, the cottage
 door behind it is nearer than the gate, and out in the open the nearest door
-is somebody's house. So a door beside the body counts only when the walk that
-failed took it nowhere (it is shut in), a gate counts across a whole field,
-each is tried in turn, a wrong one is given up after three seconds, and only
-one it has been through is crossed off. Going to a player or following one
+is somebody's house. So a door beside the body counts only when it is shut in,
+a door by the place it is going to counts always, a gate counts across a whole
+field, each is tried in turn, a wrong one is given up after three seconds, and
+only one it has been through is crossed off. Going to a player or following one
 passes doors the same way, once their heels have led nowhere for a few
 seconds. A long way that begins shut in tries the door first, instead of
 walking two legs at the wall. Shut in means a door or a gate by the body and
 no way to get twelve blocks off in any direction. (It first meant "no way
 toward the mark", and then a hill or the sea in that one direction counted as
-walls: from its own doorstep the body went in through the door and stayed.)
+walls: from its own doorstep the body went in through the door and stayed.
+And the last stretch of a walk, to a chest or a bed, took "the walk that
+failed took me nowhere" for shut in: a friend's house that only stood on the
+line to a chest was entered at one door, crossed, and given up in at the
+other, since crossing the room was not nowhere. Now every walk asks the same
+question: a house in the way is walked round, and a body that finds itself
+shut in one on the way goes out by a door and carries on.)
 And a closed door is a thin slab on one edge of its cell: from the
 other side a body walks half a block into that cell, and there the door code
 used to pick the wrong side to line up on; it knows the case now.
