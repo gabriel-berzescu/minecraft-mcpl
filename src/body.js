@@ -26,6 +26,10 @@ const DOORWAY = /_door$|_fence_gate$/;
 export { goals, Vec3 };
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// Water by another name: in the shallows the block at the surface is the plant that grows in
+// it. A helm that took sea grass for land went round in circles in every shallow bay.
+const WET = new Set(['water', 'seagrass', 'tall_seagrass', 'kelp', 'kelp_plant', 'bubble_column']);
+const isWater = (name) => WET.has(name);
 
 /** True as soon as the condition holds, false after ms. */
 async function until(condition, ms) {
@@ -648,7 +652,7 @@ export class Body {
   #breathe(bot, now) {
     const air = bot.oxygenLevel ?? 20;
     const head = bot.blockAt(bot.entity.position.offset(0, 1.62, 0), false);
-    const under = head?.name === 'water';
+    const under = isWater(head?.name);
     if (this.surfacing && (!under || air >= 18)) this.surfacing = false;
     // A creative player cannot drown, though the air it is told about still runs down: laying
     // the foot of a pier twenty blocks under the sea is no reason to drop the pier.
@@ -2325,18 +2329,18 @@ export class Body {
     const me = bot.entity.position;
     const name = (x, y, z) => bot.blockAt(new Vec3(x, y, z), false)?.name;
     const solid = (x, y, z) => bot.blockAt(new Vec3(x, y, z), false)?.boundingBox === 'block';
-    const open = (x, y, z) => { const b = bot.blockAt(new Vec3(x, y, z), false); return !!b && b.boundingBox !== 'block' && b.name !== 'water' && b.name !== 'lava'; };
+    const open = (x, y, z) => { const b = bot.blockAt(new Vec3(x, y, z), false); return !!b && b.boundingBox !== 'block' && !isWater(b.name) && b.name !== 'lava'; };
     // the course the water's surface lies in, in my own column
     let wy = Math.floor(me.y + 0.2);
-    while (name(Math.floor(me.x), wy + 1, Math.floor(me.z)) === 'water') wy++;
-    if (name(Math.floor(me.x), wy, Math.floor(me.z)) !== 'water') wy--;
-    if (name(Math.floor(me.x), wy, Math.floor(me.z)) !== 'water') return false;
+    while (isWater(name(Math.floor(me.x), wy + 1, Math.floor(me.z)))) wy++;
+    if (!isWater(name(Math.floor(me.x), wy, Math.floor(me.z)))) wy--;
+    if (!isWater(name(Math.floor(me.x), wy, Math.floor(me.z)))) return false;
     let best = null;
     for (let dx = -5; dx <= 5; dx++) {
       for (let dz = -5; dz <= 5; dz++) {
         const x = Math.floor(me.x) + dx, z = Math.floor(me.z) + dz;
         if (!solid(x, wy, z) || !open(x, wy + 1, z) || !open(x, wy + 2, z)) continue;
-        const wet = [[1, 0], [-1, 0], [0, 1], [0, -1]].some(([ax, az]) => name(x + ax, wy, z + az) === 'water' && open(x + ax, wy + 1, z + az));
+        const wet = [[1, 0], [-1, 0], [0, 1], [0, -1]].some(([ax, az]) => isWater(name(x + ax, wy, z + az)) && open(x + ax, wy + 1, z + az));
         if (!wet) continue;
         const cost = Math.hypot(x + 0.5 - me.x, z + 0.5 - me.z) + (toward ? 0.5 * Math.hypot(x + 0.5 - toward.x, z + 0.5 - toward.z) : 0);
         if (!best || cost < best.cost) best = { x: x + 0.5, z: z + 0.5, cost };
@@ -2481,7 +2485,7 @@ export class Body {
     const water = (px, pz) => {
       const b = bot.blockAt(new Vec3(Math.floor(px), level, Math.floor(pz)), false);
       if (!b) return null; // not loaded yet
-      if (b.name !== 'water') return false;
+      if (!isWater(b.name)) return false;
       const up = bot.blockAt(new Vec3(Math.floor(px), level + 1, Math.floor(pz)), false);
       return !up || up.boundingBox !== 'block';
     };
@@ -2614,7 +2618,7 @@ export class Body {
     await until(() => bot.entity.isInWater || bot.entity.onGround, 1500);
     const afloat = () => {
       const p = bot.entity.position;
-      return bot.entity.isInWater || bot.blockAt(new Vec3(Math.floor(p.x), Math.floor(p.y - 0.5), Math.floor(p.z)), false)?.name === 'water';
+      return bot.entity.isInWater || isWater(bot.blockAt(new Vec3(Math.floor(p.x), Math.floor(p.y - 0.5), Math.floor(p.z)), false)?.name);
     };
     if (afloat()) {
       try { await this.#ashore({ cancelled: false }, bot, null); } catch { /* afloat, then */ }

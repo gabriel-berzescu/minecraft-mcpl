@@ -178,7 +178,11 @@ has got no nearer for four seconds. It also ends when a quarter of a minute
 has taken it less than ten blocks: in front of a bar of land across a lake
 the helm turned left, then right, then left, for a minute, with a passenger
 laughing. A boat on ice it refuses to steer, in words: a boat runs many
-times faster there than this helm can hold.
+times faster there than this helm can hold. Water goes by other names too:
+in the shallows the block at the surface is the sea grass or kelp that grows
+in it, and a helm that took those for land went round in circles in every
+shallow bay (a friend once broke the boat to stop it). They count as water
+now, for the helm, for the breath and for climbing out.
 
 The server has the last word on where a boat is. When it will not take a
 move it sends the boat's true place back, and the helm listens: it starts
