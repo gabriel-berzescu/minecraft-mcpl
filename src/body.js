@@ -954,7 +954,10 @@ export class Body {
       } catch (e) {
         job.done = true;
         if (this.job === job) this.job = null;
-        if (!job.cancelled) this.events.add('job', `Could not finish: ${label}. ${explain(e)}`, { wake: true, ring });
+        // A habit that came to nothing (bed at the first light of dawn, when the game says it
+        // is no longer night) is not news: nobody asked for it.
+        if (opts.quiet) this.log(`habit came to nothing: ${label}. ${explain(e)}`);
+        else if (!job.cancelled) this.events.add('job', `Could not finish: ${label}. ${explain(e)}`, { wake: true, ring });
       } finally {
         if (ring) this.lastDid = Date.now();
         if (this.bot === bot && this.inWorld && !this.job) {
