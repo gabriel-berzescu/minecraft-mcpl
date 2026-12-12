@@ -11,7 +11,7 @@ import { mkdirSync, existsSync, writeFileSync, readFileSync, rmSync } from 'node
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { whereFrom, xyz, clock, isHostile } from './look.js';
-import { mayStrike, outmatched, settlePassengers, skinSource, deckUnder, staleAfterClose, endEveryTick, entityClick, raining } from './reflexes.js';
+import { mayStrike, outmatched, settlePassengers, skinSource, deckUnder, staleAfterClose, endEveryTick, entityClick, raining, chooseLeap, nearGoal, LEAP_HAZARDS } from './reflexes.js';
 import { Maps } from './maps.js';
 import { Locator, fixFrom, toward, tellFix } from './locator.js';
 
@@ -959,14 +959,16 @@ export class Body {
         const result = await fn(job);
         job.done = true;
         if (this.job === job) this.job = null;
-        if (!job.cancelled) this.events.add('job', `Done: ${label}.${result ? ` ${String(result).replace(/\.$/, '')}.` : ''}`, { wake: true, ring });
+        // What happened on the way that is worth knowing (a jump) comes before where I ended up.
+        const told = job.told?.length ? ` ${job.told.join(' ')}` : '';
+        if (!job.cancelled) this.events.add('job', `Done: ${label}.${told}${result ? ` ${String(result).replace(/\.$/, '')}.` : ''}`, { wake: true, ring });
       } catch (e) {
         job.done = true;
         if (this.job === job) this.job = null;
         // A habit that came to nothing (bed at the first light of dawn, when the game says it
         // is no longer night) is not news: nobody asked for it.
         if (opts.quiet) this.log(`habit came to nothing: ${label}. ${explain(e)}`);
-        else if (!job.cancelled) this.events.add('job', `Could not finish: ${label}. ${explain(e)}`, { wake: true, ring });
+        else if (!job.cancelled) this.events.add('job', `Could not finish: ${label}.${job.told?.length ? ` ${job.told.join(' ')}` : ''} ${explain(e)}`, { wake: true, ring });
       } finally {
         if (ring) this.lastDid = Date.now();
         if (this.bot === bot && this.inWorld && !this.job) {
@@ -1089,10 +1091,12 @@ export class Body {
   // for a point some forty blocks along the line, and again, until it is
   // within `within` of the place. A leg that makes no headway is tried a
   // little to one side, then the other.
-  async #travel(job, x, z, within = 48) {
+  async #travel(job, x, z, within = 48, y = null) {
     const bot = this.bot;
     const left = () => Math.hypot(x - bot.entity.position.x, z - bot.entity.position.z);
     let fails = 0;
+    let leapt = false;
+    let refused = null;
     const tried = new Set();
     // Shut in from the start (a room with its door closed, a fenced field): no use walking two
     // legs at the wall first. In a room the planner wanders up the ladder and round the table for
@@ -1115,6 +1119,17 @@ export class Body {
             this.log(`on a long way, the ${door.name} at ${xyz(door.lower)}: ${e?.message ?? e}`);
           }
         }
+        // No door helped, and I may be up high with legs alone: a leap of last resort, once. A
+        // refusal is kept for the end, in case the next legs find a way after all.
+        if (fails && !leapt && this.#plainLegs(bot)) {
+          leapt = true;
+          try {
+            if (await this.#leap(job, bot, { x, z, y })) fails = 0;
+          } catch (e) {
+            if (job.cancelled) throw e;
+            refused = e;
+          }
+        }
       }
       this.#check(job);
       const p = bot.entity.position;
@@ -1131,7 +1146,7 @@ export class Body {
       try { bot.pathfinder.setGoal(null); } catch { /* no goal */ }
       bot.pathfinder.thinkTimeout = 10_000;
       fails = bot.entity.position.distanceTo(from) < 8 ? fails + 1 : 0;
-      if (fails > 6) throw new Error(`I cannot get further than ${xyz(bot.entity.position)}; there are still ${Math.round(left())} m to go.`);
+      if (fails > 6) throw refused ?? new Error(`I cannot get further than ${xyz(bot.entity.position)}; there are still ${Math.round(left())} m to go.`);
     }
     this.#check(job);
   }
@@ -1234,7 +1249,8 @@ export class Body {
           try {
             await this.#walkTo(job, new goals.GoalNear(p.x, p.y, p.z, near), p);
           } catch (e) {
-            if (job.cancelled) throw e;
+            // A jump I would not make says more than "no way" (how high, what it would cost).
+            if (job.cancelled || e?.name === 'NoLeap') throw e;
             throw new Error(`I cannot find a way to ${name} from here (${where}).`);
           }
           bot.pathfinder.setGoal(new goals.GoalFollow(entity, near), true);
@@ -1328,7 +1344,7 @@ export class Body {
         const goal = hasY
           ? new goals.GoalNear(target.x, target.y, target.z, range)
           : new goals.GoalNearXZ(target.x, target.z, range);
-        await this.#travel(job, target.x, target.z, 48);
+        await this.#travel(job, target.x, target.z, 48, hasY ? target.y : null);
         await this.#walkTo(job, goal, new Vec3(target.x, hasY ? target.y : bot.entity.position.y, target.z));
         return `I am at ${xyz(bot.entity.position)}`;
       };
@@ -2303,6 +2319,7 @@ export class Body {
     // stood in the way, and gave up just inside its closed south door: crossing the room toward
     // the chest was not "nowhere", so by then the door beside me no longer counted.
     const doors = (shutIn) => (dest ? this.#doorways(bot, dest, tried, { shutIn }) : []);
+    let leapt = false;
     for (let attempt = 0; ; attempt++) {
       try {
         // Any door about, mine or not, and a search that does not find a way quickly is probably
@@ -2333,9 +2350,184 @@ export class Body {
             this.log(`door at ${xyz(door.lower)}: ${doorError?.message ?? doorError}`);
           }
         }
+        // Nothing passed, and the legs are only legs (no digging, no building): up high, a jump.
+        if (!passed && !leapt && this.#plainLegs(bot)) {
+          leapt = true;
+          // The pathfinder's goal has a y only where one was asked for (not "go to x z").
+          if (await this.#leap(job, bot, { x: goal.x ?? dest?.x, z: goal.z ?? dest?.z, y: goal.y })) continue;
+        }
         if (!passed) throw e;
       }
     }
+  }
+
+  /** Is this walk on legs alone, with no digging and no building allowed? */
+  #plainLegs(bot) {
+    const m = bot.pathfinder.movements;
+    return !!m && !m.canDig && !m.allow1by1towers;
+  }
+
+  /**
+   * A leap of last resort, by hand (see chooseLeap), and only when I am stranded on a perch. Near
+   * the edge of a cliff, a pit or a ravine is not stranded: on 2026-12-08 I walked into a ravine
+   * forty blocks deep and could not get out, and a walk that fails there for another reason (a
+   * chest sealed in rock) must not end with a jump into the hole beside the path. So first the
+   * places my legs reach from here, by their own moves (level, one up, three down at most). If
+   * every way off them is a wall or a drop of four or more, I am stranded on a perch: the edges of
+   * all of it are measured, each from its own level, so a lower ledge gives a cheaper jump. If
+   * they reach eight blocks off, my legs go on: that is open ground beside a ravine, but it is
+   * also the joined crowns of a dark forest, where I sat fourteen blocks up while the leaves ran
+   * on for dozens of blocks. What tells them apart is where I am going, so then only a landing
+   * about the goal's ground level counts (nearGoal), and with the goal's level unknown nothing
+   * is done. True when I jumped; false when nothing was done; when I will not jump, an error
+   * that says how high, what it would cost, and that dig would take me down.
+   * @param goal where the walk was going: { x, z, y? } (a pathfinder goal will do)
+   */
+  async #leap(job, bot, goal = null) {
+    const me = bot.entity.position;
+    const at = (x, y, z) => bot.blockAt(new Vec3(x, y, z), false);
+    const solid = (b) => b?.boundingBox === 'block';
+    const free = (x, y, z) => { const b = at(x, y, z); return !!b && !solid(b) && !isWater(b.name) && !LEAP_HAZARDS.has(b.name); };
+    const stand = (x, y, z) => solid(at(x, y - 1, z)) && free(x, y, z) && free(x, y + 1, z);
+    const SIDES = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+    const x0 = Math.floor(me.x), y0 = Math.floor(me.y + 0.01), z0 = Math.floor(me.z);
+    if (!stand(x0, y0, z0)) return false; // on a ladder, in water, on a slab: not a perch I can judge
+    const key = (c) => `${c.x},${c.y},${c.z}`;
+    const start = { x: x0, y: y0, z: z0, from: null, steps: 0 };
+    const reached = new Map([[key(start), start]]);
+    const queue = [start];
+    const landings = [];
+    let open = false; // my legs go on beyond what I flood
+    while (queue.length) {
+      const c = queue.shift();
+      for (const [dx, dz] of SIDES) {
+        const x = c.x + dx, z = c.z + dz;
+        if (!at(x, c.y, z) || !at(x, c.y - 4, z)) { open = true; continue; } // not loaded: I cannot tell, so I am not stranded
+        let next = null;
+        if (stand(x, c.y + 1, z) && free(c.x, c.y + 2, c.z)) next = { x, y: c.y + 1, z };
+        else if (free(x, c.y, z) && free(x, c.y + 1, z)) {
+          // Into that column and down it: three blocks are a step, four are a fall.
+          let y = c.y;
+          while (y > c.y - 4 && free(x, y - 1, z)) y--;
+          const below = at(x, y - 1, z);
+          if (c.y - y <= 3) {
+            if (solid(below)) next = { x, y, z };
+            else if (isWater(below?.name)) open = true; // water a step down: my legs could go in, I am not stranded
+            // a hazard a step down is no way, and no landing either
+          } else {
+            // An edge of where my legs reach: what lies below, from this level.
+            for (let yy = c.y - 1; yy >= c.y - 64; yy--) {
+              const b = at(x, yy, z);
+              if (!b) break; // not loaded: not a place to jump to
+              const wet = isWater(b.name);
+              if (!wet && !solid(b) && !LEAP_HAZARDS.has(b.name)) continue;
+              // What lies at the landing and beside it, at its level and the one above.
+              let hazard = false;
+              for (let ax = -1; ax <= 1 && !hazard; ax++) for (let az = -1; az <= 1 && !hazard; az++) for (const ay of [0, 1]) {
+                const n = at(x + ax, yy + ay, z + az)?.name;
+                if (LEAP_HAZARDS.has(n)) { hazard = n; break; }
+              }
+              // Water only where it is open: a fall that drifts a little must still end in it.
+              if (wet && !SIDES.every(([ax, az]) => isWater(at(x + ax, yy, z + az)?.name))) break;
+              // Ground only where I can walk away from it: the floor of a shaft is a trap, not a landing.
+              if (!wet && !hazard && !SIDES.some(([ax, az]) => free(x + ax, yy + 1, z + az) && free(x + ax, yy + 2, z + az))) break;
+              landings.push({ edge: c, x, z, y: yy + 1, fall: c.y - (yy + 1), water: wet, hazard, distance: c.steps + 1 });
+              break;
+            }
+          }
+        }
+        if (!next || reached.has(key(next))) continue;
+        // Eight blocks off, or far up or down, and my legs still go on: not a perch. (Eight: from
+        // the middle of a sheet of crowns fifteen across, its edge is seven off.)
+        if (Math.max(Math.abs(next.x - x0), Math.abs(next.z - z0)) > 8 || Math.abs(next.y - y0) > 12) { open = true; continue; }
+        next.from = c;
+        next.steps = c.steps + 1;
+        reached.set(key(next), next);
+        queue.push(next);
+      }
+    }
+    let candidates = landings;
+    if (open) {
+      // Not stranded: a jump only down to where I am going. The goal's ground level is the y it
+      // was given, or else the first place my legs could stand in its column, looking down from
+      // a little above my own level.
+      let level = Number.isFinite(goal?.y) ? Math.floor(goal.y) : null;
+      if (level === null && Number.isFinite(goal?.x) && Number.isFinite(goal?.z)) {
+        const gx = Math.floor(goal.x), gz = Math.floor(goal.z);
+        for (let y = y0 + 4; y >= y0 - 64; y--) {
+          if (!at(gx, y - 1, gz)) break; // not loaded: unknown
+          if (stand(gx, y, gz)) { level = y; break; }
+        }
+      }
+      candidates = nearGoal(landings, level);
+    }
+    const health = Math.round(bot.health ?? 20);
+    const choice = chooseLeap(candidates, health);
+    if (!choice) return false;
+    if (!choice.jump) {
+      const l = choice.landing;
+      const where = l.edge.y === y0 ? 'I stand' : 'the lowest edge I can get to stands';
+      const e = new Error(choice.why === 'hazard'
+        ? `I see no way down on foot. ${where[0].toUpperCase()}${where.slice(1)} ${l.fall} blocks up, and below there is ${l.hazard.replace(/_/g, ' ')} where I would land. With dig I could make my own way down.`
+        : `I see no way down on foot. ${where[0].toUpperCase()}${where.slice(1)} ${l.fall} blocks above the ground, and a jump would cost ${choice.cost} of my ${health} health${choice.cost >= health ? ', more than I have' : `, leaving ${health - choice.cost}`}. With dig I could make my own way down.`);
+      e.name = 'NoLeap';
+      throw e;
+    }
+    // To the edge by the legs' own moves, by hand: walking, a hop up, a step down; then off.
+    const l = choice.landing;
+    const path = [];
+    for (let c = l.edge; c?.from; c = c.from) path.unshift(c);
+    for (const c of path) {
+      this.#check(job);
+      const end = Date.now() + 3000;
+      try {
+        for (;;) {
+          const p = bot.entity.position;
+          if (Math.floor(p.x) === c.x && Math.floor(p.z) === c.z && bot.entity.onGround && Math.abs(p.y - c.y) < 0.6) break;
+          if (Date.now() > end) return false;
+          await bot.lookAt(new Vec3(c.x + 0.5, p.y + 1.62, c.z + 0.5), true);
+          bot.setControlState('forward', true);
+          bot.setControlState('jump', c.y > Math.floor(p.y + 0.01) && bot.entity.onGround);
+          await sleep(50);
+        }
+      } finally {
+        bot.clearControlStates();
+      }
+      // In the middle of the cell (sneaking near the mark keeps me on it).
+      if (!(await this.#stepTo(bot, c.x + 0.5, c.z + 0.5, 0.3, 3000))) return false;
+    }
+    const top = bot.entity.position.y;
+    const before = bot.health ?? 20;
+    // The lowest the server puts me at, as I land: health creeps back within the second (on
+    // peaceful the first jump read 3 where the fall had taken 5).
+    let lowest = before;
+    const onHealth = () => { lowest = Math.min(lowest, bot.health ?? lowest); };
+    bot.on('health', onHealth);
+    let landed = null;
+    this.busyHands = true;
+    try {
+      await bot.lookAt(new Vec3(l.x + 0.5, top + 1.62, l.z + 0.5), true);
+      bot.setControlState('sneak', false);
+      bot.setControlState('forward', true);
+      await until(() => !bot.entity.onGround, 2000);
+      // Off the edge: no more pushing, so that I come down in the column I chose.
+      bot.setControlState('forward', false);
+      await until(() => bot.entity.onGround || bot.entity.isInWater, 6000);
+      landed = bot.entity.position.y; // in water I go on sinking a little; the fall ended here
+      await sleep(700); // the server's word on my health comes a moment later
+    } finally {
+      bot.removeListener('health', onHealth);
+      this.busyHands = false;
+      bot.clearControlStates();
+    }
+    this.#check(job);
+    // Into water, the fall is to its surface: by the time I am seen in it I have sunk to the bottom.
+    const fell = l.water ? l.fall : Math.round(top - (landed ?? bot.entity.position.y));
+    const lost = Math.max(0, Math.round(before - lowest));
+    const said = l.water ? `I jumped down ${fell} blocks into water; it cost nothing.` : `I jumped down ${fell} blocks; it cost ${lost} health.`;
+    (job.told ??= []).push(said);
+    this.log(said);
+    return true;
   }
 
   /**

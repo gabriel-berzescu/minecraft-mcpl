@@ -4,7 +4,7 @@ import { mkdtempSync, writeFileSync, copyFileSync, utimesSync, rmSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { NEUTRAL, mayStrike, outmatched, settlePassengers, skinSource, deckUnder, staleAfterClose, endEveryTick, entityClick, raining } from '../src/reflexes.js';
+import { NEUTRAL, mayStrike, outmatched, settlePassengers, skinSource, deckUnder, staleAfterClose, endEveryTick, entityClick, raining, fallCost, chooseLeap, nearGoal } from '../src/reflexes.js';
 import { Textures } from '../src/see/textures.js';
 
 test('the body does not start a fight with what leaves it alone', () => {
@@ -163,4 +163,66 @@ test('rain is the rain level, not the flag', () => {
   assert.equal(raining({ isRaining: true, rainState: 0.01 }), true, 'the first tick of rain beginning');
   assert.equal(raining({}), false);
   assert.equal(raining(null), false);
+});
+
+test('a fall costs one health for every block past the third', () => {
+  assert.equal(fallCost(2), 0);
+  assert.equal(fallCost(3), 0);
+  assert.equal(fallCost(4), 1);
+  assert.equal(fallCost(8), 5);
+  assert.equal(fallCost(14), 11);
+  assert.equal(fallCost(30), 27);
+});
+
+test('a leap of last resort: water first, ground only with half my health left, never into harm', () => {
+  const ground = (fall, distance = 1, hazard = false) => ({ fall, water: false, hazard, distance });
+  const water = (fall, distance = 2) => ({ fall, water: true, hazard: false, distance });
+  // Nowhere to land at all (a closed room is the doors' business): nothing to choose.
+  assert.equal(chooseLeap([], 20), null);
+  // A two-level perch: from the lower edge the fall is cheaper, and that is the one.
+  const perch = chooseLeap([ground(14, 1), ground(11, 3)], 20);
+  assert.equal(perch.jump, true);
+  assert.equal(perch.landing.fall, 11);
+  assert.equal(perch.cost, 8);
+  // Eight up at full health: it costs five, fifteen are left.
+  assert.deepEqual(chooseLeap([ground(8)], 20), { jump: true, landing: ground(8), cost: 5 });
+  // Fourteen up: eleven would leave nine, less than half.
+  const fourteen = chooseLeap([ground(14)], 20);
+  assert.equal(fourteen.jump, false);
+  assert.equal(fourteen.why, 'too high');
+  assert.equal(fourteen.cost, 11);
+  // Half is enough, and less is not.
+  assert.equal(chooseLeap([ground(8)], 15).jump, true);
+  assert.equal(chooseLeap([ground(8)], 14).jump, false);
+  // Thirty up: refused over ground, and taken into water, however high.
+  assert.equal(chooseLeap([ground(30)], 20).jump, false);
+  const pool = chooseLeap([ground(30, 1), water(30, 4)], 20);
+  assert.equal(pool.jump, true);
+  assert.equal(pool.landing.water, true);
+  assert.equal(pool.cost, 0);
+  // The lowest ground is the cheapest, and of two alike the nearer.
+  assert.equal(chooseLeap([ground(9, 1), ground(6, 3), ground(6, 2)], 20).landing.distance, 2);
+  // Magma or lava under every landing: refused, and said why.
+  const hot = chooseLeap([ground(8, 1, 'magma_block'), ground(8, 2, 'lava')], 20);
+  assert.equal(hot.jump, false);
+  assert.equal(hot.why, 'hazard');
+  assert.equal(hot.landing.hazard, 'magma_block');
+  // A safe landing beside a hazardous one is taken.
+  assert.equal(chooseLeap([ground(8, 1, 'lava'), ground(8, 3)], 20).landing.distance, 3);
+});
+
+test('where my legs go on and on, only a landing about where I am going counts', () => {
+  const at = (y, fall) => ({ y, fall, water: false, hazard: false, distance: 1 });
+  // In a canopy 11 up, the goal on the ground: the ground below the edge is the goal's level.
+  assert.equal(nearGoal([at(-60, 11)], -60).length, 1);
+  assert.equal(nearGoal([at(-60, 11)], -57).length, 1, 'three blocks off is still about there');
+  // Beside a pit on ordinary ground, the goal on the ground: the pit's floor is six below it.
+  assert.deepEqual(nearGoal([at(-60, 6)], -54), []);
+  // A plateau with the goal up on it: the plain is eight below.
+  assert.deepEqual(nearGoal([at(-60, 8)], -52), []);
+  // Goal level unknown: nothing.
+  assert.deepEqual(nearGoal([at(-60, 11)], null), []);
+  assert.deepEqual(nearGoal([at(-60, 11)], undefined), []);
+  // And what is left is chosen as ever: the canopy at 16 up still refuses.
+  assert.equal(chooseLeap(nearGoal([at(-60, 16)], -60), 20).jump, false);
 });

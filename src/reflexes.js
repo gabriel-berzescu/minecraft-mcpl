@@ -171,3 +171,48 @@ export function entityClick(fields, target, at) {
 export function raining(bot) {
   return (bot?.rainState ?? 0) > 0;
 }
+
+/** What I would rather not land in or beside. Pointed dripstone doubles a fall onto its tip. */
+export const LEAP_HAZARDS = new Set(['lava', 'fire', 'soul_fire', 'magma_block', 'cactus', 'sweet_berry_bush', 'powder_snow', 'campfire', 'soul_campfire', 'pointed_dripstone']);
+
+/** Health a fall onto ground costs: three blocks are free, each block more costs one. Armour does not help. */
+export function fallCost(fallen) {
+  return Math.max(0, Math.ceil(fallen - 3));
+}
+
+/**
+ * A leap of last resort. My legs never drop more than three blocks (no leap of faith), and on
+ * 2026-12-12 I sat a minute and a half in the crown of a tree, fourteen blocks up, having broken
+ * the leaves I climbed by, while a friend waited below. So when I am stranded on a perch (the
+ * caller decides that: every way off it is a wall or a drop of four or more), I may jump off one
+ * of its edges: into water always (a fall into water costs nothing), onto ground only if half my
+ * health (10) is left afterwards.
+ * @param landings the places off the perch's edges I could fall to, each measured from its own edge:
+ *                 { fall: blocks, water: boolean, hazard: false or the block's name, distance }
+ * @param health   what I have now
+ * @returns null when there is nowhere to land at all, else
+ *          { jump: true, landing, cost } or { jump: false, landing, cost, why: 'too high' | 'hazard' }
+ */
+export function chooseLeap(landings, health, { keep = 10 } = {}) {
+  if (!landings.length) return null;
+  const safe = landings.filter((l) => !l.hazard);
+  const water = safe.filter((l) => l.water).sort((a, b) => a.distance - b.distance)[0];
+  if (water) return { jump: true, landing: water, cost: 0 };
+  const ground = safe.sort((a, b) => fallCost(a.fall) - fallCost(b.fall) || a.distance - b.distance)[0];
+  if (!ground) return { jump: false, landing: [...landings].sort((a, b) => a.fall - b.fall)[0], cost: null, why: 'hazard' };
+  const cost = fallCost(ground.fall);
+  if (health - cost >= keep) return { jump: true, landing: ground, cost };
+  return { jump: false, landing: ground, cost, why: 'too high' };
+}
+
+/**
+ * The landings that lie about where I am going: within three blocks of the goal's ground level.
+ * Where my legs go on and on (the joined crowns of a dark forest, a big roof, a plateau), a jump
+ * is for coming down to a goal on the ground below; beside a ravine on ordinary ground the
+ * landing lies far below the goal, and there is none. Goal level unknown: none.
+ * @param landings as for chooseLeap, each with y: the level I would stand at after landing
+ */
+export function nearGoal(landings, goalLevel) {
+  if (!Number.isFinite(goalLevel)) return [];
+  return landings.filter((l) => Math.abs(l.y - goalLevel) <= 3);
+}

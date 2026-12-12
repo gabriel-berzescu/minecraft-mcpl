@@ -211,6 +211,32 @@ it went over the rail, twenty blocks, toward knee-deep water beside a stone
 collar, and the body kept 2 health of 20. Its legs now drop three blocks at
 most, water or not, and take the ladder.
 
+But no leap at all left it sitting a minute and a half in the crown of a tree,
+fourteen blocks up, having broken the leaves it climbed by, while a friend
+waited below. So a leap of last resort, for a body stranded on a perch and for
+no other: when a walk on legs alone (no `dig`, no `build`) finds no way and no
+door helps, the body floods the places its legs reach from where it stands
+(level, one up, three down). If every way off is a wall or a drop of four or
+more, it is stranded, and each edge of the whole perch is measured from its own
+level, so a ledge lower down gives the cheaper jump; the floor of a shaft is no
+landing. If its legs reach eight blocks off, they go on, and that can be open
+ground beside a cliff or a pit, where the next step must not be a jump (it once
+walked into a ravine forty blocks deep and could not get out), or the joined
+crowns of a dark forest, a big roof, a plateau. What tells them apart is where
+the walk is going: then only a landing within three blocks of the goal's
+ground level counts (the y it was given, or the first place to stand in the
+goal's column), and with that level unknown the walk fails as it always did.
+Down from a canopy to a friend on the ground is a jump; beside a ravine, on the
+way to a chest at ground level, it is not. Water first, open
+water, however high: a fall into it costs nothing. Ground only if half its
+health is left afterwards (a fall costs one health for every block past the
+third; armour does not help), and never into or beside lava, fire, magma, a
+cactus, a berry bush, powder snow, a campfire or dripstone. It walks along the
+ledge to the edge, steps off, and goes on with the walk once, and the walk's
+result says so ("I jumped down 8 blocks; it cost 5 health"). When it will not
+jump, it says how high it stands and what the jump would cost, and that `dig`
+would take it down.
+
 On a ladder the body holds on. A walk that ended on a rung, "near enough" to
 the floor above, used to let go there and slide to the bottom again; now it
 keeps the sneak key down, as a player does, until it is given something else
