@@ -198,8 +198,10 @@ under the hull and turns along the shore when land is ahead. A second player
 can sit behind. Its first crossing was 530 blocks in 105 seconds, with a
 passenger who said it ran smoothly. At first it went six blocks a second,
 a caution of mine, until a friend rowing beside me asked why he was the faster
-one; now it goes eight, as a boat does under a player's hands, and on its first
-two legs the server took every move.
+one; now it goes eight, as a boat does under a player's hands. On open water
+and through the water gates of a tower the server takes every move; close along
+a shore it refuses one now and then, as it did at six, a little more often now,
+and the helm takes the server's word for where the boat is and goes on.
 
 Around the sailing: `board` goes to a boat up to 16 blocks off, by the way
 round if a quay or a tower stands between and straight through the water if
