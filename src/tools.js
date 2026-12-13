@@ -377,7 +377,7 @@ export function buildTools({ body, events, getFace, config }) {
     },
     {
       name: 'sail',
-      description: 'Steer the boat I am in to x z, about 6 blocks a second, keeping to water and going round land. It ends at the mark, or where the water ends near it.',
+      description: 'Steer the boat I am in to x z, about 8 blocks a second, keeping to water and going round land. It ends at the mark, or where the water ends near it.',
       inputSchema: obj({ x: num('X.'), z: num('Z.') }, ['x', 'z']),
       async run(a) { return settle(body.sail(a.x, a.z), 8000); },
     },

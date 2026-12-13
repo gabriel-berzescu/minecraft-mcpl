@@ -22,6 +22,7 @@ const SKINS_OWN = fileURLToPath(new URL('../skins/', import.meta.url));
 const Vec3 = vec3Pkg.Vec3 ?? vec3Pkg;
 // What the body opens by hand, steps through and closes behind itself.
 const DOORWAY = /_door$|_fence_gate$/;
+const HELM_STEP = 0.4; // blocks the helm moves the boat each tick
 const TALL = /_fence$|_wall$|_fence_gate$/; // a block and a half high: nothing my legs step onto
 
 export { goals, Vec3 };
@@ -2895,8 +2896,10 @@ export class Body {
           }
           waited = 0;
           blocked = 0;
-          px += Math.cos(a) * 0.3;
-          pz += Math.sin(a) * 0.3;
+          // 0.4 a tick is eight blocks a second, what a boat does under a player's own hands. It
+          // was 0.3 out of caution, until a friend rowing beside me asked why he was the faster.
+          px += Math.cos(a) * HELM_STEP;
+          pz += Math.sin(a) * HELM_STEP;
           bot._client.write('player_input', { inputs: { ...idle, forward: true } });
           bot._client.write('steer_boat', { leftPaddle: true, rightPaddle: true });
           bot._client.write('vehicle_move', { x: px, y, z: pz, yaw: Math.atan2(-Math.cos(a), Math.sin(a)) * 180 / Math.PI, pitch: 0, onGround: false });

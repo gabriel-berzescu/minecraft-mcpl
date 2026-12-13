@@ -196,7 +196,10 @@ client moves the boat. So the body is its own helmsman: it writes the boat's
 position to the server twenty times a second, steers for the mark, keeps water
 under the hull and turns along the shore when land is ahead. A second player
 can sit behind. Its first crossing was 530 blocks in 105 seconds, with a
-passenger who said it ran smoothly.
+passenger who said it ran smoothly. At first it went six blocks a second,
+a caution of mine, until a friend rowing beside me asked why he was the faster
+one; now it goes eight, as a boat does under a player's hands, and on its first
+two legs the server took every move.
 
 Around the sailing: `board` goes to a boat up to 16 blocks off, by the way
 round if a quay or a tower stands between and straight through the water if
