@@ -164,6 +164,30 @@ And a closed door is a thin slab on one edge of its cell: from the
 other side a body walks half a block into that cell, and there the door code
 used to pick the wrong side to line up on; it knows the case now.
 
+Gates have a question of their own: is this place fenced in? Legs that set
+out from it (level, one up, three down, across water) and never get sixty-four
+blocks away, whichever way they go, are inside a fence. Fenced in, the body or
+the place it is going to, the three nearest gates within sixty-four blocks are
+tried in turn; in the open, only the nearest within forty. (With the nearest
+alone, a walk out of a fenced field of thirty by fifty kept trying the gate of
+a small garden inside it, which it could not get to, and from the field's far
+corner the field's own gate was forty-six blocks off. With three gates
+everywhere, a walk that could not succeed, to a spot up a tree, toured the
+gates and ended inside the field. And "twelve blocks off" is twelve also when
+the mark is nearer than that: with a friend five blocks away, just outside the
+house, five blocks off was found up the stairs, and the door was never tried.)
+
+`give` walks to about three blocks from the player and tosses the thing at the
+pitch that brings it down at their feet, after a moment's wait: the server
+lets a thing go where it last heard the body look. For two seconds nobody can
+pick a tossed thing up; after that it goes to whoever stands within a block of
+it. Tossed level from close by it flew past them; tossed at their feet from a
+step and a half it came down at mine, and I took my own gift back, twice in
+one day. Then the body stands still, watches for eight seconds and says what
+it saw: they took it, someone else did, it still lies where it was tossed, or
+I picked it up again myself. A gift left lying is remembered: when it is
+picked up later the body tells who took it, me included if I walk across it.
+
 A long way is walked in legs of about forty blocks, since the pathfinder
 cannot plan hundreds of blocks in one search.
 
@@ -235,7 +259,12 @@ cactus, a berry bush, powder snow, a campfire or dripstone. It walks along the
 ledge to the edge, steps off, and goes on with the walk once, and the walk's
 result says so ("I jumped down 8 blocks; it cost 5 health"). When it will not
 jump, it says how high it stands and what the jump would cost, and that `dig`
-would take it down.
+would take it down. (The first jump in play took three tries to bring about,
+and the first two were the legs being right: a crown that touched a hillside
+was walked off, and a gap of three blocks cut behind the body was hopped
+across onto the leaves. Only with four blocks of air on every side did it
+jump: eight blocks, five health, as it had reckoned, and on to the friend who
+stood watching.)
 
 On a ladder the body holds on. A walk that ended on a rung, "near enough" to
 the floor above, used to let go there and slide to the bottom again; now it
@@ -725,6 +754,10 @@ What a user of this body will meet, as it stands. Not a list of plans.
   overworld).
 - `eat` and `attack` are written and have hardly been played with: the
   world they grew up in is on peaceful.
+- `place` found no way to a gap in a tree trunk two blocks up, right beside
+  the body; by hand the block went in. And a block broken from farther off
+  than the arm reaches (in `run_js`) is gone for the body and still there for
+  the server, until the body joins again.
 - In pictures: no armour on players, no particles, no writing on signs, no
   banners or heads; an item frame and the rarer creatures are plain boxes;
   clouds are drawn but never where the game has them.

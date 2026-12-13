@@ -11,7 +11,7 @@ import { mkdirSync, existsSync, writeFileSync, readFileSync, rmSync } from 'node
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { whereFrom, xyz, clock, isHostile } from './look.js';
-import { mayStrike, outmatched, settlePassengers, skinSource, deckUnder, staleAfterClose, endEveryTick, entityClick, raining, chooseLeap, nearGoal, LEAP_HAZARDS } from './reflexes.js';
+import { mayStrike, outmatched, settlePassengers, skinSource, deckUnder, staleAfterClose, endEveryTick, entityClick, raining, chooseLeap, nearGoal, LEAP_HAZARDS, giftReport, tossPitch } from './reflexes.js';
 import { Maps } from './maps.js';
 import { Locator, fixFrom, toward, tellFix } from './locator.js';
 
@@ -22,6 +22,7 @@ const SKINS_OWN = fileURLToPath(new URL('../skins/', import.meta.url));
 const Vec3 = vec3Pkg.Vec3 ?? vec3Pkg;
 // What the body opens by hand, steps through and closes behind itself.
 const DOORWAY = /_door$|_fence_gate$/;
+const TALL = /_fence$|_wall$|_fence_gate$/; // a block and a half high: nothing my legs step onto
 
 export { goals, Vec3 };
 
@@ -129,6 +130,7 @@ export class Body {
     this.provokedBy = new Map();
     this.lastAttacker = null;
     this.maps = new Maps(); // the map sheets the server has shown me, by number
+    this.gifts = new Map(); // what I tossed to someone and still lies on the ground (entity id -> { item, to })
     this.locator = new Locator(); // where the server says the other players are (the locator bar)
     this.arrival = null;
     this.dimension = null;
@@ -323,6 +325,16 @@ export class Body {
         bot.vehicle = null;
         bot.emit('dismount', entity);
       }
+      this.gifts.delete(entity?.id);
+    });
+    // What I tossed to someone and they left lying: I hear who takes it in the end. If I walk
+    // over it, it is mine again, and they wait for nothing.
+    bot.on('playerCollect', (collector, collected) => {
+      const gift = this.gifts.get(collected?.id);
+      if (!gift) return;
+      this.gifts.delete(collected.id);
+      if (collector?.id === bot.entity?.id) this.events.add('gift', `I picked up again the ${gift.item} I had tossed to ${gift.to}: I walked over it before they took it.`);
+      else this.events.add('gift', `${collector?.username ?? 'Someone'} took the ${gift.item} I had tossed to ${gift.to}.`);
     });
     // The locator bar: where the others are, also when I cannot see them. Another world, other marks.
     bot._client.on('tracked_waypoint', (packet) => {
@@ -1169,8 +1181,10 @@ export class Body {
       if (d < 1) return false;
       // Shut in means I cannot get away from here at all: twelve blocks off in any direction.
       // (Asking for a way toward the mark took a hill or the sea in that one direction for
-      // walls, and sent me in through my own door from the doorstep.)
-      const away = new goals.GoalInvert(new goals.GoalNear(p.x, p.y, p.z, Math.min(12, d)));
+      // walls, and sent me in through my own door from the doorstep.) Twelve also when the mark
+      // is nearer than that: with a friend five blocks off, just outside my house, "five blocks
+      // off" was found up my own stairs, and the door was never tried.
+      const away = new goals.GoalInvert(new goals.GoalNear(p.x, p.y, p.z, 12));
       return bot.pathfinder.getPathTo(bot.pathfinder.movements, away, 1200).status !== 'success';
     } catch {
       return false;
@@ -2041,12 +2055,47 @@ export class Body {
     if (!have) throw new Error(`I have no ${def.name}.`);
     const n = Math.min(count, have);
     return this.startJob(`give ${n} ${def.name} to ${name}`, async (job) => {
-      const entity = await this.#reach(job, name, 1.5);
-      // At their feet, from close by: a thing tossed level flies a few blocks, and on ice it
-      // slid on into the water.
-      await bot.lookAt(entity.position.offset(0, 0.1, 0), true);
+      const entity = await this.#reach(job, name, 3);
+      // A thing I let go leaves me 0.3 a tick where I look, and for two seconds nobody can pick
+      // it up; after that it goes to whoever stands within a block of it. Tossed level from close
+      // by it flew past them (on ice it slid on into the water); tossed at their feet from a step
+      // and a half it came down at mine, and I took my own gift back, twice in one day. So: from
+      // about three blocks, at the pitch that brings it down at their feet (tossPitch).
+      const flat = () => Math.hypot(entity.position.x - bot.entity.position.x, entity.position.z - bot.entity.position.z);
+      if (flat() < 2.4) {
+        // They came closer, or I did: back to three blocks, where the ground allows.
+        const me = bot.entity.position;
+        const len = flat() || 1;
+        const back = 2.9 - flat();
+        const spot = me.offset(((me.x - entity.position.x) / len) * back, 0, ((me.z - entity.position.z) / len) * back);
+        const cell = spot.floored();
+        const solid = (p) => bot.blockAt(p)?.boundingBox === 'block';
+        if (solid(cell.offset(0, -1, 0)) && !solid(cell) && !solid(cell.offset(0, 1, 0))) await this.#stepTo(bot, spot.x, spot.z, 0.3, 1500);
+      }
+      const yaw = Math.atan2(bot.entity.position.x - entity.position.x, bot.entity.position.z - entity.position.z);
+      // It slides a third of a block on after landing; and never aim nearer than a block from me.
+      await bot.look(yaw, tossPitch(Math.max(1, flat() - 0.4), entity.position.y - bot.entity.position.y), true);
+      await sleep(200); // the server lets it go where it last heard me look, so it must have heard
+      // Where they stood when I let it go: they may walk off, and the thing stays here.
+      const at = entity.position.clone();
+      const lying = () => Object.values(bot.entities).filter((e) => e.name === 'item' && e.getDroppedItem?.()?.name === def.name && e.position.distanceTo(at) < 5);
+      const before = new Set(lying().map((e) => e.id));
       await bot.toss(def.id, null, n);
-      return n < count ? `I only had ${n}` : null;
+      // A gift is given when it is taken: I stand and watch it. (Once I also walked off across my
+      // own gift and took it back without knowing.)
+      await until(() => lying().some((e) => !before.has(e.id)), 1500);
+      const mine = () => lying().filter((e) => !before.has(e.id));
+      const ids = new Set(mine().map((e) => e.id));
+      let by = null; // who the server says picked it up
+      const seen = (collector, collected) => { if (ids.has(collected?.id)) by = collector?.username ?? 'someone'; };
+      bot.on('playerCollect', seen);
+      try {
+        await until(() => by || !mine().length, 8000);
+        if (!by) await sleep(150); // the word of who took it can come a moment after the thing is gone
+      } finally { bot.removeListener('playerCollect', seen); }
+      // Still lying there: I go on watching it, and hear who picks it up in the end.
+      for (const e of mine()) this.gifts.set(e.id, { item: def.name, to: name });
+      return giftReport({ item: def.name, to: name, me: bot.username, n, wanted: count, by, lying: mine().length > 0 });
     });
   }
 
@@ -2152,18 +2201,22 @@ export class Body {
    * The nearest door or gate to a point. `only` narrows it to 'door' or 'gate'; `skip` holds the
    * ones already tried (their lower block, as a string).
    */
-  #nearestDoor(bot, from, radius = 12, { skip = null, only = null } = {}) {
+  #nearestDoor(bot, from, radius = 12, options = {}) {
+    return this.#doorsNear(bot, from, radius, options)[0] ?? null;
+  }
+
+  /** The doors and gates about a point, the nearest first (a door's two halves count once). */
+  #doorsNear(bot, from, radius = 12, { skip = null, only = null, count = 48 } = {}) {
     const ids = Object.values(bot.registry.blocksByName).filter((b) => DOORWAY.test(b.name)).map((b) => b.id);
-    const found = bot.findBlocks({ matching: ids, point: from, maxDistance: radius, count: 48 });
-    let best = null;
+    const found = bot.findBlocks({ matching: ids, point: from, maxDistance: radius, count: 160 });
+    const doors = new Map();
     for (const p of found) {
       const door = this.#doorAt(bot, p);
-      if (!door || skip?.has(door.lower.toString())) continue;
+      if (!door || skip?.has(door.lower.toString()) || doors.has(door.lower.toString())) continue;
       if (only && (only === 'gate') !== /_gate$/.test(door.name)) continue;
-      const d = door.lower.distanceTo(from);
-      if (!best || d < best.d) best = { ...door, d };
+      doors.set(door.lower.toString(), { ...door, d: door.lower.distanceTo(from) });
     }
-    return best;
+    return [...doors.values()].sort((a, b) => a.d - b.d).slice(0, count);
   }
 
   /**
@@ -2174,17 +2227,81 @@ export class Body {
    */
   #doorways(bot, dest, skip, { shutIn = true } = {}) {
     const here = bot.entity.position;
+    // Inside a fence (me, or the place I am going to): three gates, not the nearest alone, and
+    // from across the whole field. In a fenced field of thirty by fifty the nearest was the gate
+    // of a small garden I could not get to, it stayed the nearest, and the field's own gate never
+    // had its turn; and from the field's far corner that gate was forty-six blocks off, when I
+    // looked forty (2026-12-13). In the open, only the nearest gate close by, as it has been:
+    // with three gates from sixty-four blocks off, a walk that could not succeed (to a spot up a
+    // tree) toured the gates and ended inside the field, forty blocks from where it began.
+    const gates = (from) => (this.fencedIn(from)
+      ? this.#doorsNear(bot, from, 64, { skip, only: 'gate', count: 3 })
+      : [this.#nearestDoor(bot, from, 40, { skip, only: 'gate' })]);
     return [
       // A door beside me matters only if I am shut in. Out in the open it is somebody's house,
       // or my own lighthouse: on the first try the body walked into that and closed the door.
       shutIn && this.#nearestDoor(bot, here, 12, { skip, only: 'door' }),
-      this.#nearestDoor(bot, here, 40, { skip, only: 'gate' }),
+      ...gates(here),
       dest && this.#nearestDoor(bot, dest, 12, { skip, only: 'door' }),
-      dest && this.#nearestDoor(bot, dest, 40, { skip, only: 'gate' }),
+      ...(dest ? gates(dest) : []),
     ]
       .filter(Boolean)
       .filter((d, i, all) => all.findIndex((o) => o.lower.equals(d.lower)) === i)
       .sort((a, b) => a.lower.distanceTo(here) - b.lower.distanceTo(here));
+  }
+
+  /**
+   * Is this place inside a fence? Legs that set out from it (level, one up, three down at most)
+   * and never get more than `reach` blocks away, whichever way they go, are fenced in: fences,
+   * walls and gates are too tall to step onto, a door is a wall, and water bears me like ground
+   * (a pond lies inside the fence, the sea runs on). A place not loaded, or more ground than a
+   * field has, and I do not call it fenced.
+   */
+  fencedIn(from = this.bot.entity.position, reach = 64) {
+    const bot = this.bot;
+    const at = (x, y, z) => bot.blockAt(new Vec3(x, y, z), false);
+    const solid = (b) => b?.boundingBox === 'block';
+    const free = (b) => !!b && !solid(b);
+    const stand = (x, y, z) => {
+      const below = at(x, y - 1, z);
+      // Water bears me as ground does: I swim across a pond, and a river or the sea runs on past the limit.
+      return ((solid(below) && !TALL.test(below.name)) || isWater(below?.name)) && free(at(x, y, z)) && free(at(x, y + 1, z));
+    };
+    const x0 = Math.floor(from.x), z0 = Math.floor(from.z);
+    let y0 = null;
+    for (const dy of [0, 1, -1, 2, -2, 3, -3]) {
+      const y = Math.floor(from.y + 0.01) + dy;
+      if (stand(x0, y, z0)) { y0 = y; break; }
+    }
+    if (y0 === null) return false; // nowhere to stand there (water, a wall, the air): I cannot tell
+    const seen = new Set([`${x0},${y0},${z0}`]);
+    const stack = [[x0, y0, z0]]; // the last found first: in the open that runs straight out to the limit
+    for (let n = 0; stack.length; n++) {
+      if (n > 6000) return false;
+      const [cx, cy, cz] = stack.pop();
+      for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const x = cx + dx, z = cz + dz;
+        const beside = at(x, cy, z);
+        if (!beside) return false;
+        let y = null;
+        if (stand(x, cy + 1, z) && free(at(cx, cy + 2, cz))) y = cy + 1;
+        else {
+          for (let d = 0; d <= 3; d++) {
+            const b = at(x, cy - d, z);
+            if (!b) return false;
+            if (!free(b) || (d === 0 && !free(at(x, cy + 1, z)))) break;
+            if (stand(x, cy - d, z)) { y = cy - d; break; }
+          }
+        }
+        if (y === null) continue;
+        const k = `${x},${y},${z}`;
+        if (seen.has(k)) continue;
+        if (Math.max(Math.abs(x - x0), Math.abs(z - z0)) > reach) return false;
+        seen.add(k);
+        stack.push([x, y, z]);
+      }
+    }
+    return true;
   }
 
   /** Small steps straight at a point, by hand: for the two blocks of a doorway the pathfinder cannot do. */
@@ -2336,7 +2453,7 @@ export class Body {
         }
         const candidates = doors(this.#shutIn(bot, dest.x, dest.z));
         let passed = false;
-        this.log(`walk found no way (${e?.name ?? ''} ${e?.message ?? e}); doors to try: ${candidates.map((d) => xyz(d.lower)).join(', ') || 'none'}`);
+        this.log(`walk found no way at ${xyz(bot.entity.position)} (${e?.name ?? ''} ${e?.message ?? e}); doors to try: ${candidates.map((d) => xyz(d.lower)).join(', ') || 'none'}`);
         for (const door of candidates) {
           try {
             await this.#throughDoor(job, bot, door, { think: 3000 });

@@ -4,7 +4,7 @@ import { mkdtempSync, writeFileSync, copyFileSync, utimesSync, rmSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { NEUTRAL, mayStrike, outmatched, settlePassengers, skinSource, deckUnder, staleAfterClose, endEveryTick, entityClick, raining, fallCost, chooseLeap, nearGoal } from '../src/reflexes.js';
+import { NEUTRAL, mayStrike, outmatched, settlePassengers, skinSource, deckUnder, staleAfterClose, endEveryTick, entityClick, raining, fallCost, chooseLeap, nearGoal, giftReport, tossRange, tossPitch } from '../src/reflexes.js';
 import { Textures } from '../src/see/textures.js';
 
 test('the body does not start a fight with what leaves it alone', () => {
@@ -225,4 +225,31 @@ test('where my legs go on and on, only a landing about where I am going counts',
   assert.deepEqual(nearGoal([at(-60, 11)], undefined), []);
   // And what is left is chosen as ever: the canopy at 16 up still refuses.
   assert.equal(chooseLeap(nearGoal([at(-60, 16)], -60), 20).jump, false);
+});
+
+test('a gift is given when it is taken', () => {
+  const gift = { item: 'oak_sapling', to: 'Alex', me: 'Anthropologos', n: 2 };
+  assert.equal(giftReport({ ...gift, by: 'Alex' }), 'Alex took it.');
+  // Walking off across my own gift, I took it back: that must be said, not "done".
+  assert.match(giftReport({ ...gift, by: 'Anthropologos' }), /^I picked it up again myself, so Alex has nothing/);
+  assert.equal(giftReport({ ...gift, by: 'Sam' }), 'Sam picked it up, not Alex.');
+  assert.match(giftReport({ ...gift, lying: true }), /lies where I tossed it, at the place Alex stood; they have not taken it yet/);
+  assert.match(giftReport({ ...gift }), /gone from the ground, though I did not see who took it/);
+  // Fewer than asked for is said whatever became of them.
+  assert.equal(giftReport({ ...gift, wanted: 5, by: 'Alex' }), 'Alex took it. I only had 2.');
+});
+
+test('a toss comes down where the pitch puts it', () => {
+  const deg = (d) => (d * Math.PI) / 180;
+  // Level, it flies about three blocks: far past someone a step and a half away.
+  assert.ok(Math.abs(tossRange(0) - 3) < 0.3);
+  // At their feet from a step and a half (45 degrees down) it comes down a block ahead: at my own feet as much as theirs.
+  assert.ok(tossRange(deg(-45)) < 1.4);
+  // Steeper is shorter, all the way.
+  for (let d = -80; d < 20; d += 10) assert.ok(tossRange(deg(d)) <= tossRange(deg(d + 10)));
+  // The pitch for a distance gives that distance back, within the grain of a tick.
+  for (const far of [1, 1.5, 2, 2.6, 3]) assert.ok(Math.abs(tossRange(tossPitch(far)) - far) < 0.35, `for ${far}`);
+  // To someone standing higher I aim higher, to someone lower, lower.
+  assert.ok(tossPitch(2.6, 1) > tossPitch(2.6, 0));
+  assert.ok(tossPitch(2.6, -1) < tossPitch(2.6, 0));
 });

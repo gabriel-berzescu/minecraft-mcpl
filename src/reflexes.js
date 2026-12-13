@@ -216,3 +216,52 @@ export function nearGoal(landings, goalLevel) {
   if (!Number.isFinite(goalLevel)) return [];
   return landings.filter((l) => Math.abs(l.y - goalLevel) <= 3);
 }
+
+/**
+ * What became of a gift, in a line for the job's result. A gift is given when it is taken:
+ * tossed at someone's feet it may lie there, and whoever walks across it first has it (once that
+ * was me, walking off).
+ * @param by the name of who the server said picked it up, or null
+ * @param lying whether it still lies where I tossed it (they may have walked off meanwhile)
+ */
+export function giftReport({ item, to, me, n, wanted = n, by = null, lying = false }) {
+  const few = n < wanted ? ` I only had ${n}.` : '';
+  if (by === to) return `${to} took it.${few}`;
+  if (by && by === me) return `I picked it up again myself, so ${to} has nothing: I stood too close.${few}`;
+  if (by) return `${by} picked it up, not ${to}.${few}`;
+  if (lying) return `The ${item} lies where I tossed it, at the place ${to} stood; they have not taken it yet. If I walk across it, I take it back.${few}`;
+  return `The ${item} is gone from the ground, though I did not see who took it.${few}`;
+}
+
+/**
+ * How far ahead a thing I let go comes down, tossed at this pitch (radians, up positive). The
+ * server lets it go 0.3 below my eyes (1.32 above my feet), at 0.3 a tick where I look with 0.1
+ * added upward; each tick gravity takes 0.04, it moves, and the air keeps 0.98 of its speed.
+ * @param drop how much higher (+) or lower (-) than my feet the ground is where it lands
+ */
+export function tossRange(pitch, drop = 0) {
+  let x = 0;
+  let y = 1.32;
+  let vx = Math.cos(pitch) * 0.3;
+  let vy = Math.sin(pitch) * 0.3 + 0.1;
+  for (let tick = 0; tick < 200 && y > drop; tick++) {
+    vy -= 0.04;
+    x += vx;
+    y += vy;
+    vx *= 0.98;
+    vy *= 0.98;
+  }
+  return x;
+}
+
+/** The pitch (radians, up positive) at which a thing I let go comes down this far ahead. */
+export function tossPitch(distance, drop = 0) {
+  // From nearly straight down to a little above level the range only grows.
+  let lo = -1.45;
+  let hi = 0.35;
+  for (let i = 0; i < 24; i++) {
+    const mid = (lo + hi) / 2;
+    if (tossRange(mid, drop) < distance) lo = mid; else hi = mid;
+  }
+  return (lo + hi) / 2;
+}
