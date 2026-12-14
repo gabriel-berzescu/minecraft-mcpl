@@ -14,6 +14,7 @@ import { whereFrom, xyz, clock, isHostile } from './look.js';
 import { mayStrike, outmatched, settlePassengers, skinSource, deckUnder, staleAfterClose, endEveryTick, entityClick, raining, chooseLeap, nearGoal, LEAP_HAZARDS, giftReport, tossPitch } from './reflexes.js';
 import { Maps } from './maps.js';
 import { Locator, fixFrom, toward, tellFix } from './locator.js';
+import { Logbook, attach } from './logbook.js';
 
 const { pathfinder, Movements, goals } = pathfinderPkg;
 // Where other players' skins are kept for the eyes (not in git), and the project's own.
@@ -93,10 +94,12 @@ export class Body {
    * @param {(...a:unknown[]) => void} o.log
    * @param {(password:string) => void} [o.savePassword]
    */
-  constructor({ config, events, log, savePassword }) {
+  constructor({ config, events, log, savePassword, book }) {
     this.config = config;
     this.events = events;
     this.log = log;
+    this.book = book ?? new Logbook({ dir: null }); // without one, nothing is kept
+    this.unbook = null;
     this.savePassword = savePassword ?? (() => {});
     this.bot = null;
     this.state = 'offline';
@@ -178,6 +181,8 @@ export class Body {
     endEveryTick(bot._client, () => hasPacket(bot, 'tick_end'));
     bot.loadPlugin(pathfinder);
     this.#wire(bot);
+    // The logbook: where I am, what my hands and my walk do, what the server says (src/logbook.js).
+    this.unbook = attach(bot, this.book, { job: () => this.job?.label ?? null }).detach;
     try {
       await new Promise((resolve, reject) => {
         const timer = setTimeout(() => reject(new Error('the server did not let me in within 45 s')), 45_000);
@@ -236,7 +241,9 @@ export class Body {
     this.maps.clear(); // another world numbers its maps anew
     this.locator.clear();
     if (this.job) { this.job.cancelled = true; this.job = null; }
+    if (this.unbook) { try { this.unbook(); } catch { /* nothing to undo */ } this.unbook = null; }
     if (bot) {
+      this.book.write('left', this.lastKick ? { why: this.lastKick } : {});
       try { bot.removeAllListeners(); } catch { /* nothing to remove */ }
       try { bot.on('error', () => {}); } catch { /* keep late socket errors quiet */ }
       try { bot._client?.on?.('error', () => {}); } catch { /* same */ }
@@ -391,7 +398,7 @@ export class Body {
       this.dead = true;
       const p = bot.entity?.position;
       this.cancelJob();
-      this.events.add('death', `I died${p ? ` at ${xyz(p)}` : ''}. Whatever I carried is on the ground there for about five minutes.`, { wake: true });
+      this.events.add('death', `I died${p ? ` at ${xyz(p)}` : ''}. Whatever I carried is on the ground there for about five minutes${this.book.on ? '; what it was, and my last two minutes, are in the logbook (node scripts/logbook.js --death)' : ''}.`, { wake: true });
     });
     // Coming into another dimension: remember where, because that is also the way back out.
     bot.on('spawn', () => {
@@ -963,6 +970,7 @@ export class Body {
     // mind that is away, and it does not count as the mind having me do something.
     const ring = !opts.quiet;
     if (ring) this.lastDid = Date.now();
+    this.book.write('job', { label, ...(opts.dig ? { dig: true } : {}), ...(opts.build ? { build: true } : {}), ...(opts.quiet ? { habit: true } : {}) });
     bot.pathfinder.setMovements(this.#movements(opts));
     try { bot.setControlState('sneak', false); } catch { /* not in the world */ }
     job.promise = (async () => {

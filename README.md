@@ -24,6 +24,7 @@ placed.
 | Eyes | `src/scene.js`, `src/sight.js`, `src/see/` | what the body knows as a scene; the camera; the renderer that draws it |
 | Designs | `src/blueprint.js`, `src/shapes.js`, `src/architecture.js`, `src/designs.js`, `designs/` | buildings as thoughts: blocks with their orientation, geometry, roofs, and a sketchbook |
 | Events | `src/events.js` | what happened in the world, in order |
+| Logbook | `src/logbook.js`, `scripts/logbook.js` | what the body did and what happened to it, second by second, kept on disk to be read afterwards |
 | Protocol | `src/mcpl.js` | MCP tools plus MCPL push events (spec 0.5) |
 
 **Reflexes run without the mind.** A model's turn takes seconds and the game
@@ -547,6 +548,77 @@ inside a building of natural stone looks like a cave to that same rule, since
 the stone overhead is not its own. Naming the stone overhead in the plan, as
 it stands, is enough.
 
+## The logbook
+
+The mind hears events and tool results. Neither says where the feet were a
+moment before a fall, which block the walk had just set down, or what the
+planner had decided. One evening the body fell to its death in a cavern, a long
+way under the place it had been sent to, and nothing it had written said how.
+So it keeps a logbook now, like a ship's: a file a day for each player name
+under `local/logbook/<name>/` (not in git), one JSON object a line.
+
+What goes in:
+
+- **Where it is**, sampled four times a second and written when something
+  changed: a step taken, a rise or a drop, leaving or meeting the ground or
+  the water, health, air, the job under way; and once in ten seconds
+  regardless. A fall of thirty blocks leaves six lines, each with its
+  vertical speed.
+- **What the hands do**: every block dug or set down, with what and where, and
+  every one that failed, with why. The walk digs and builds through the same
+  calls, so its work is there too. A block is written as placed when the
+  server has shown it; one the server refused is written as failed, with the
+  server's reason. (The builder sends its requests a layer lower and checks
+  the world itself afterwards; its lines say "set down".)
+- **What the walk decides**: its goal, each plan in a line (how many steps, how
+  many blocks to place and to dig, how many leaps, how low and how high it
+  goes), and each time it throws a plan away, with the planner's reason.
+- **What the mind asked and was told**: every tool call with its arguments and
+  the start of its answer, and every event, at the moment it happened.
+- **What the server says and does**: every chat and system line, and every
+  time it puts the body somewhere.
+- **At a death**: where, during what, and what the body carried a moment
+  before. The server empties the pockets as the things drop, so the list is
+  the one taken a few seconds earlier.
+
+A password never goes in: an argument whose name says it is one is written as
+`***`, and so is what follows a login command. The files hold what other
+players said, with their names, which is why they stay under `local/`.
+
+To read it:
+
+```
+node scripts/logbook.js                  the last two minutes that were written
+node scripts/logbook.js --last 10m       the last ten minutes
+node scripts/logbook.js --death          the two minutes before the latest death, and what I carried
+node scripts/logbook.js --from 17:20 --to 17:22:30
+node scripts/logbook.js --without at     everything but where I was
+node scripts/logbook.js --only placed,dug,path
+node scripts/logbook.js --name Alex      another player's logbook
+```
+
+A stretch of it, from a trial in which the test player was sent up a tower of
+its own building and then walked off the top:
+
+```
+20:15:09.3  > go_to {"x":3004,"y":120,"z":3001,"build":true,"range":1}
+20:15:09.3  job: go to 3004 120 3001 (may build)
+20:15:09.5  goal: GoalNear 3004 120 3001
+20:15:10.5  path success: 32 steps, 31 to place, 0 to dig, 0 leaps, y 90..120 (thought 1020 ms)
+...
+20:16:57.3  at 3007.7 116.3 3001.5  air  vy -0.65
+20:16:57.8  at 3009.6 107 3001.5  air  vy -1.25
+20:16:58.3  at 3011.2 92.2 3001.5  air  vy -1.74
+20:16:58.6  at 3011.6 84 3001.5  ground  vy -0.08
+20:16:58.6  DEATH at 3011.6 84 3001.5. Carried: coal x6, oak_boat, cobblestone x33, ...
+```
+
+The message that tells the mind of a death says where to look. Fourteen days
+are kept (`logbookDays` in the config); `"logbook": false` keeps none, and
+`MINECRAFT_MCPL_LOGBOOK` names another folder. An hour of play is a few
+hundred kilobytes. If the logbook cannot be written, the body plays on without
+it and says so once on stderr.
+
 ## Running it
 
 Node 22.12 or later, and `npm install`.
@@ -769,7 +841,7 @@ What a user of this body will meet, as it stands. Not a list of plans.
 
 ## Tests
 
-`npm test` runs the unit tests: the senses and the event log, the plan side of
+`npm test` runs the unit tests: the senses and the event log, the logbook, the plan side of
 the builder, scenes, blueprints, shapes, roofs, the sketchbook, paper maps,
 and the renderer (on small scenes made by hand, in flat colours, so they need no game
 files). Everything that touches a world was tested by playing, alone, with a

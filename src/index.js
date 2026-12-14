@@ -8,11 +8,15 @@ import { EventLog, formatEvents } from './events.js';
 import { McplFace, stdioConnection } from './mcpl.js';
 import { Body } from './body.js';
 import { buildTools } from './tools.js';
+import { Logbook, clip } from './logbook.js';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const CONFIG_PATH = process.env.MINECRAFT_MCPL_CONFIG ?? join(ROOT, 'config.local.json');
 const BELL_PATH = process.env.MINECRAFT_MCPL_BELL ?? join(ROOT, 'bell.local.jsonl');
 const VERSION = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')).version;
+// The logbook of what the body did, a file a day under local/ (never in git). MINECRAFT_MCPL_LOGBOOK names
+// another folder, or "off"; so does "logbook": false in the config.
+const LOGBOOK_DIR = process.env.MINECRAFT_MCPL_LOGBOOK ?? join(ROOT, 'local', 'logbook');
 
 const DEFAULTS = {
   host: '127.0.0.1',
@@ -23,9 +27,15 @@ const DEFAULTS = {
   defend: true,
   leaveWhenAloneMinutes: 5,
   pushAfterSeconds: 5,
+  logbook: true,
+  logbookDays: 14,
 };
 
-function log(...a) { console.error('[minecraft-mcpl]', ...a); }
+let book = null;
+function log(...a) {
+  console.error('[minecraft-mcpl]', ...a);
+  book?.write('note', { text: clip(a.map(String).join(' '), 400) });
+}
 
 function readConfigFile() {
   if (!existsSync(CONFIG_PATH)) return {};
@@ -49,10 +59,16 @@ function savePassword(password) {
   }
 }
 
+book = new Logbook({ dir: config.logbook === false || /^(off|0|false)?$/i.test(LOGBOOK_DIR) ? null : LOGBOOK_DIR, name: config.username, keepDays: config.logbookDays });
+if (book.broken) console.error('[minecraft-mcpl]', 'no logbook:', book.broken);
+book.write('opened', { name: config.username, server: `${config.host}:${config.port}`, version: VERSION });
+
 const events = new EventLog();
-const body = new Body({ config, events, log, savePassword });
+// Everything the mind is told goes into the logbook too, at the moment it happened.
+events.onEvent((ev) => book.write('event', { kind: ev.kind, text: ev.text }));
+const body = new Body({ config, events, log, savePassword, book });
 let face = null;
-const tools = buildTools({ body, events, getFace: () => face, config });
+const tools = buildTools({ body, events, getFace: () => face, config, book });
 face = new McplFace({ name: 'minecraft-mcpl', version: VERSION, tools: tools.definitions, onCall: tools.call, log });
 
 // SPEC 21.7's attention tags, so a host's wake policy can tell these apart:
@@ -121,6 +137,7 @@ function ringBell(text, tag) {
 async function shutdown(why) {
   log('shutting down:', why);
   try { await body.leave(); } catch { /* already out */ }
+  book.close();
   process.exit(0);
 }
 process.on('SIGTERM', () => shutdown('SIGTERM'));
