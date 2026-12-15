@@ -796,6 +796,19 @@ whenever the computer changes network, and it did three times in two days.
     looking at the place and using the item (`launch`). And the body now
     watches its own writer: when it breaks, it closes the connection at once
     and says why, instead of going on as a ghost.
+18. **Someone else's air.** The library reads the air of whichever entity
+    the server last sent word about as the body's own: a friend diving
+    thirty blocks off, a squid. The reading ran down on dry planks, and at
+    the next water the body swam up for air it had. The body reads its own
+    air from its own entity alone (`keepOwnAir`).
+19. **Ghost air.** When the library's dig timer ends, it puts air into its
+    world whether the server broke the block or not. Where the server did
+    not, the pathfinder plans through the block, the legs jump into it and
+    the server puts the body back, a few times a second; once for forty
+    seconds.
+    Put back three times in one place during a walk, the body use-clicks the
+    free cells around it with a hand that does nothing, the server answers
+    each click with the cell's true state, and the walk goes on.
 
 ## Limits
 

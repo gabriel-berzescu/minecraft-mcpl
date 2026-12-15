@@ -11,7 +11,7 @@ import { mkdirSync, existsSync, writeFileSync, readFileSync, rmSync } from 'node
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { whereFrom, xyz, clock, isHostile } from './look.js';
-import { mayStrike, outmatched, settlePassengers, skinSource, deckUnder, staleAfterClose, endEveryTick, entityClick, raining, chooseLeap, nearGoal, LEAP_HAZARDS, giftReport, tossPitch } from './reflexes.js';
+import { mayStrike, outmatched, settlePassengers, skinSource, deckUnder, staleAfterClose, endEveryTick, entityClick, raining, chooseLeap, nearGoal, notPastGoal, keepOwnAir, askingHand, ghostSuspects, PutBacks, LEAP_HAZARDS, giftReport, tossPitch } from './reflexes.js';
 import { Maps } from './maps.js';
 import { Locator, fixFrom, toward, tellFix } from './locator.js';
 import { Logbook, attach } from './logbook.js';
@@ -33,6 +33,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // it. A helm that took sea grass for land went round in circles in every shallow bay.
 const WET = new Set(['water', 'seagrass', 'tall_seagrass', 'kelp', 'kelp_plant', 'bubble_column']);
 const isWater = (name) => WET.has(name);
+const AIRS = new Set(['air', 'cave_air', 'void_air']);
 
 /** True as soon as the condition holds, false after ms. */
 async function until(condition, ms) {
@@ -116,6 +117,7 @@ export class Body {
     this.lastGaze = 0;
     this.eating = false;
     this.busyHands = false;
+    this.askingAround = false; // use-clicks out to learn what really stands around me (#askAround)
     this.dayPart = null;
     this.byHand = 0; // run_js calls under way: the mind is doing something by hand
     this.muteWhy = null; // why my side stopped sending, when it did
@@ -180,6 +182,8 @@ export class Body {
     // Every move after the first is preceded by the end of a tick, as a real client's is (Paper 26.4).
     endEveryTick(bot._client, () => hasPacket(bot, 'tick_end'));
     bot.loadPlugin(pathfinder);
+    // The air I am told about is mine alone (the library takes anyone's for it).
+    keepOwnAir(bot);
     this.#wire(bot);
     // The logbook: where I am, what my hands and my walk do, what the server says (src/logbook.js).
     this.unbook = attach(bot, this.book, { job: () => this.job?.label ?? null }).detach;
@@ -1061,6 +1065,7 @@ export class Body {
     // Impatient: there is a door about, so a search that does not find a way
     // quickly is probably looking at a wall it cannot open.
     bot.pathfinder.thinkTimeout = think ?? (patient ? 10_000 : 3000);
+    const unwatch = this.#watchHeld(job, bot);
     let timer = null;
     const stuck = new Promise((_, reject) => {
       let last = bot.entity.position.clone();
@@ -1095,6 +1100,7 @@ export class Body {
       }
     } finally {
       clearInterval(timer);
+      unwatch();
       bot.pathfinder.thinkTimeout = 10_000;
     }
     this.#check(job);
@@ -1105,6 +1111,110 @@ export class Body {
       e.name = 'NoPath';
       throw e;
     }
+  }
+
+  /**
+   * While my legs walk: when the server keeps putting me back in one place (PutBacks), I ask it
+   * about the cells around me (#askAround). A ghost cell, air in my picture where the server still
+   * has a block, comes back as it is, and the pathfinder plans again by itself, since a block on
+   * its path changed (2026-12-15: forty seconds of jumping into dirt only the server saw, ended
+   * by hand with these clicks). Never throws into the walk. The count of askings is the job's, so
+   * five of them in one job are all there are.
+   * @returns a function that takes the listener off again
+   */
+  #watchHeld(job, bot) {
+    const puts = (job.putBacks ??= new PutBacks());
+    const onPut = () => {
+      try {
+        const p = bot.entity?.position;
+        if (!p || job.cancelled) return;
+        const now = Date.now();
+        puts.note(now, p);
+        if (this.askingAround || !puts.held(now)) return;
+        this.askingAround = true;
+        const at = xyz(p);
+        (async () => {
+          try {
+            const answer = await this.#askAround(bot, job);
+            if (!answer) return; // no harmless hand: said in #askAround
+            const { asked, changes } = answer;
+            if (changes.length) {
+              const n = changes.length === 1 ? 'a block' : `${changes.length} blocks`;
+              this.log(`the server still had ${n} where I saw none: ${changes.map((c) => `${c.is} at ${c.x} ${c.y} ${c.z}`).join(', ')}; my picture is mended`);
+            } else if (asked) {
+              this.log(`the server put me back three times at ${at}; I asked about ${asked} cells and all were as I saw them`);
+            } else {
+              this.log(`the server put me back three times at ${at}; there was no cell around me to ask about`);
+            }
+          } catch (e) {
+            this.log('asking the server about the cells around me:', e?.message ?? e);
+          } finally {
+            puts.mended(Date.now());
+            this.askingAround = false;
+          }
+        })();
+      } catch (e) {
+        this.log('put-back reflex:', e?.message ?? e);
+      }
+    };
+    bot.on('forcedMove', onPut);
+    return () => bot.removeListener('forcedMove', onPut);
+  }
+
+  /**
+   * Ask the server what stands in the cells around me that I take for free: a use-click on each
+   * (block_place, "use item on"), which the server answers with the cell's true state, with a hand
+   * that does nothing (askingHand). A main-hand click also uses the block itself, whatever the hand
+   * holds (a lever flips, a button is pressed, a sign opens), so with that hand I ask only about
+   * air, which is all a dig leaves behind.
+   * @returns null when neither hand is harmless, else { asked: how many cells were asked about,
+   *          changes: the asked cells that changed in kind, [{ x, y, z, was, is }] }
+   */
+  async #askAround(bot, job = null) {
+    const held = bot.heldItem?.name ?? null;
+    const off = bot.inventory.slots[45]?.name ?? null;
+    const hand = askingHand(held, off);
+    if (hand === null) {
+      this.log(`I would ask the server about the cells around me, but a click with ${held} or with ${off} would act on them; I did not ask`);
+      return null;
+    }
+    const isSolid = (x, y, z) => {
+      const b = bot.blockAt(new Vec3(x, y, z), false);
+      if (!b) return null;
+      return b.boundingBox === 'block' || (hand === 0 && !AIRS.has(b.name));
+    };
+    const cells = ghostSuspects(isSolid, bot.entity.position);
+    // Only the cells I ask about: the server also sends the one above each, and the world goes on
+    // changing elsewhere meanwhile (a friend digging, wheat growing).
+    const suspects = new Set(cells.map((c) => `${c.x},${c.y},${c.z}`));
+    const found = new Map();
+    const onUpdate = (was, is) => {
+      const p = is?.position ?? was?.position;
+      if (!p || was?.name === is?.name) return;
+      const key = `${p.x},${p.y},${p.z}`;
+      if (!suspects.has(key)) return;
+      found.set(key, { x: p.x, y: p.y, z: p.z, was: found.get(key)?.was ?? was?.name ?? null, is: is?.name ?? null });
+    };
+    bot.on('blockUpdate', onUpdate);
+    let n = 0;
+    try {
+      for (const c of cells) {
+        if (this.bot !== bot || !this.inWorld || job?.cancelled) break;
+        // The pathfinder may take something else in hand meanwhile (dirt to build with): then stop.
+        if (askingHand(bot.heldItem?.name ?? null, bot.inventory.slots[45]?.name ?? null) !== hand) break;
+        bot._client.write('block_place', {
+          location: new Vec3(c.x, c.y, c.z), direction: 1, hand: placeHand(bot, hand),
+          cursorX: 0.5, cursorY: 0.5, cursorZ: 0.5, insideBlock: false, worldBorderHit: false, sequence: 0,
+        });
+        n++;
+        // Paced: Paper drops use-clicks past nine in 300 ms without a word (library problem 11).
+        await sleep(40);
+      }
+      if (n) await sleep(600);
+    } finally {
+      bot.removeListener('blockUpdate', onUpdate);
+    }
+    return { asked: n, changes: [...found.values()] };
   }
 
   // A long way is walked in legs. The pathfinder cannot plan hundreds of
@@ -1159,10 +1269,14 @@ export class Body {
       const a = Math.atan2(z - p.z, x - p.x) + turn;
       const from = p.clone();
       bot.pathfinder.thinkTimeout = 5000;
+      // A leg's walk is not one of #walk's, and a ghost cell holds it just the same.
+      const unwatch = this.#watchHeld(job, bot);
       try {
         await Promise.race([bot.pathfinder.goto(new goals.GoalNearXZ(p.x + Math.cos(a) * step, p.z + Math.sin(a) * step, 4)), sleep(40_000)]);
       } catch {
         // judged by headway below
+      } finally {
+        unwatch();
       }
       try { bot.pathfinder.setGoal(null); } catch { /* no goal */ }
       bot.pathfinder.thinkTimeout = 10_000;
@@ -2505,7 +2619,8 @@ export class Body {
    * also the joined crowns of a dark forest, where I sat fourteen blocks up while the leaves ran
    * on for dozens of blocks. What tells them apart is where I am going, so then only a landing
    * about the goal's ground level counts (nearGoal), and with the goal's level unknown nothing
-   * is done. True when I jumped; false when nothing was done; when I will not jump, an error
+   * is done. Stranded or not, a landing far under where I am going is never taken (notPastGoal):
+   * underground a stretch of mine corridor is a perch too. True when I jumped; false when nothing was done; when I will not jump, an error
    * that says how high, what it would cost, and that dig would take me down.
    * @param goal where the walk was going: { x, z, y? } (a pathfinder goal will do)
    */
@@ -2572,21 +2687,20 @@ export class Body {
         queue.push(next);
       }
     }
-    let candidates = landings;
-    if (open) {
-      // Not stranded: a jump only down to where I am going. The goal's ground level is the y it
-      // was given, or else the first place my legs could stand in its column, looking down from
-      // a little above my own level.
-      let level = Number.isFinite(goal?.y) ? Math.floor(goal.y) : null;
-      if (level === null && Number.isFinite(goal?.x) && Number.isFinite(goal?.z)) {
-        const gx = Math.floor(goal.x), gz = Math.floor(goal.z);
-        for (let y = y0 + 4; y >= y0 - 64; y--) {
-          if (!at(gx, y - 1, gz)) break; // not loaded: unknown
-          if (stand(gx, y, gz)) { level = y; break; }
-        }
+    // The goal's ground level is the y it was given, or else the first place my legs could stand
+    // in its column, looking down from a little above my own level.
+    let level = Number.isFinite(goal?.y) ? Math.floor(goal.y) : null;
+    if (level === null && Number.isFinite(goal?.x) && Number.isFinite(goal?.z)) {
+      const gx = Math.floor(goal.x), gz = Math.floor(goal.z);
+      for (let y = y0 + 4; y >= y0 - 64; y--) {
+        if (!at(gx, y - 1, gz)) break; // not loaded: unknown
+        if (stand(gx, y, gz)) { level = y; break; }
       }
-      candidates = nearGoal(landings, level);
     }
+    // Not stranded: a jump only down to where I am going. Stranded: any way down, but never past
+    // where I am going (in a mine, a stretch of corridor is a perch, and the shaft beside it leads
+    // away from a goal that lies level with me).
+    const candidates = open ? nearGoal(landings, level) : notPastGoal(landings, level);
     const health = Math.round(bot.health ?? 20);
     const choice = chooseLeap(candidates, health);
     if (!choice) return false;
@@ -3201,6 +3315,16 @@ function stringCompound(obj) {
   }
   parts.push(Buffer.from([0x00]));
   return Buffer.concat(parts);
+}
+
+/**
+ * A hand as this version's block_place packet spells it: a number up to 1.21.11, a name since 26.1
+ * ("main_hand", "off_hand"). A packet the writer cannot encode breaks the connection quietly
+ * (library problem 17), so the number is not sent where a name is wanted.
+ */
+function placeHand(bot, hand) {
+  const type = bot.registry.protocol?.play?.toServer?.types?.packet_block_place?.[1]?.find((f) => f.name === 'hand')?.type;
+  return Array.isArray(type) && type[0] === 'mapper' ? (type[1]?.mappings?.[hand] ?? hand) : hand;
 }
 
 /** Does this version have a serverbound packet of that name (in the play state)? */

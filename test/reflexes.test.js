@@ -4,7 +4,8 @@ import { mkdtempSync, writeFileSync, copyFileSync, utimesSync, rmSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { NEUTRAL, mayStrike, outmatched, settlePassengers, skinSource, deckUnder, staleAfterClose, endEveryTick, entityClick, raining, fallCost, chooseLeap, nearGoal, giftReport, tossRange, tossPitch } from '../src/reflexes.js';
+import { EventEmitter } from 'node:events';
+import { NEUTRAL, mayStrike, outmatched, settlePassengers, skinSource, deckUnder, staleAfterClose, endEveryTick, entityClick, raining, fallCost, chooseLeap, nearGoal, notPastGoal, keepOwnAir, askingHand, ghostSuspects, PutBacks, giftReport, tossRange, tossPitch } from '../src/reflexes.js';
 import { Textures } from '../src/see/textures.js';
 
 test('the body does not start a fight with what leaves it alone', () => {
@@ -225,6 +226,145 @@ test('where my legs go on and on, only a landing about where I am going counts',
   assert.deepEqual(nearGoal([at(-60, 11)], undefined), []);
   // And what is left is chosen as ever: the canopy at 16 up still refuses.
   assert.equal(chooseLeap(nearGoal([at(-60, 16)], -60), 20).jump, false);
+});
+
+test('a jump off a perch never takes me past where I am going', () => {
+  const at = (y, fall) => ({ y, fall, water: false, hazard: false, distance: 1 });
+  // In the crown of a tree, the goal on the ground below: that is what the jump is for.
+  assert.equal(notPastGoal([at(64, 11)], 64).length, 1);
+  assert.equal(notPastGoal([at(61, 11)], 64).length, 1, 'three under is still about there');
+  // On a stretch of mine corridor at 29, going to 30: the shaft floor at 13 leads away.
+  assert.deepEqual(notPastGoal([at(13, 16)], 30), []);
+  // On planks at 5, the planks I want at 6: seven down is not the way.
+  assert.deepEqual(notPastGoal([at(-2, 7)], 6), []);
+  // Of two ways down, the one that ends above the goal stays.
+  assert.deepEqual(notPastGoal([at(13, 16), at(28, 5)], 20).map((l) => l.y), [28]);
+  // Goal level unknown: as before, every landing counts.
+  assert.equal(notPastGoal([at(13, 16)], null).length, 1);
+  // And with nothing left, there is no jump at all.
+  assert.equal(chooseLeap(notPastGoal([at(13, 16)], 30), 20), null);
+});
+
+test('the air I am told about is my own', () => {
+  const bot = new EventEmitter();
+  bot._client = new EventEmitter();
+  bot.entity = { id: 5 };
+  bot.oxygenLevel = 20;
+  const off = keepOwnAir(bot);
+  assert.equal(bot.oxygenLevel, 20);
+  // A friend dives thirty blocks off: the library would take their air for mine.
+  bot._client.emit('entity_metadata', { entityId: 9, metadata: [{ key: 1, type: 'int', value: 45 }] });
+  bot.oxygenLevel = 3; // what its plugin does with it
+  assert.equal(bot.oxygenLevel, 20, 'someone else running out of air is not me');
+  // My own, from the server: 150 ticks of 300 are ten bubbles.
+  bot._client.emit('entity_metadata', { entityId: 5, metadata: [{ key: 0, type: 'byte', value: 0 }, { key: 1, type: 'int', value: 150 }] });
+  assert.equal(bot.oxygenLevel, 10);
+  bot._client.emit('entity_metadata', { entityId: 5, metadata: [{ key: 1, type: 'int', value: -20 }] });
+  assert.equal(bot.oxygenLevel, 0, 'drowning counts below nothing; the reading does not');
+  // Other keys of mine say nothing about air.
+  bot._client.emit('entity_metadata', { entityId: 5, metadata: [{ key: 6, type: 'pose', value: 3 }] });
+  assert.equal(bot.oxygenLevel, 0);
+  // A new life begins with full lungs.
+  bot.emit('respawn');
+  assert.equal(bot.oxygenLevel, 20);
+  off();
+  bot._client.emit('entity_metadata', { entityId: 5, metadata: [{ key: 1, type: 'int', value: 30 }] });
+  assert.equal(bot.oxygenLevel, 20, 'taken off, it hears nothing more');
+});
+
+test('a use-click that asks goes out with a hand that does nothing', () => {
+  // An empty off hand places nothing and uses nothing, whatever the main hand holds.
+  assert.equal(askingHand('dirt', null), 1);
+  assert.equal(askingHand('iron_shovel', undefined), 1);
+  assert.equal(askingHand(null, null), 1);
+  // A map in the off hand: the main hand then, if it is harmless. As on the day: a pickaxe.
+  assert.equal(askingHand('iron_pickaxe', 'filled_map'), 0);
+  assert.equal(askingHand('diamond_sword', 'filled_map'), 0);
+  assert.equal(askingHand(null, 'shield'), 0, 'an empty main hand');
+  // Both hands would act: a block would be placed, a path made, a log stripped, a field tilled, water poured.
+  for (const held of ['dirt', 'iron_shovel', 'stone_axe', 'wooden_hoe', 'water_bucket', 'torch']) {
+    assert.equal(askingHand(held, 'filled_map'), null, held);
+  }
+});
+
+test('the cells asked about are the free ones around my feet, nearest first', () => {
+  // Stone below my feet's level, air from it up; one ghost: air in my picture one up and one south.
+  const solid = (x, y, z) => y < 17;
+  const cells = ghostSuspects(solid, { x: 1379.5, y: 17.8, z: 825.7 }, { most: 200 });
+  assert.equal(cells.length, 5 * 5 * 4, 'four levels of five by five, the one below my feet solid');
+  assert.deepEqual(cells[0], { x: 1379, y: 17, z: 825 }, 'my own cell first');
+  assert.ok(cells.some((c) => c.x === 1379 && c.y === 18 && c.z === 826));
+  assert.ok(cells.every((c) => c.y >= 17 && c.y <= 20 && Math.abs(c.x - 1379) <= 2 && Math.abs(c.z - 825) <= 2));
+  for (let i = 1; i < cells.length; i++) {
+    const d = (c) => (c.x - 1379) ** 2 + (c.y - 17) ** 2 + (c.z - 825) ** 2;
+    assert.ok(d(cells[i - 1]) <= d(cells[i]), 'nearer before farther');
+  }
+  // A cell I do not know (not loaded) is not asked about, nor one I see as solid.
+  const patchy = (x, y, z) => (x === 0 ? null : x === 1 ? undefined : x === 2 ? true : false);
+  const known = ghostSuspects(patchy, { x: 0.5, y: 64, z: 0.5 });
+  assert.equal(known.length, 2 * 5 * 5, 'two columns of five levels by five');
+  assert.ok(known.every((c) => c.x < 0));
+  // At most `most`, and a smaller reach is asked about when told.
+  assert.equal(ghostSuspects(() => false, { x: 0, y: 0, z: 0 }).length, 80, 'a hundred and twenty-five free cells, eighty asked');
+  assert.equal(ghostSuspects(() => false, { x: 0, y: 0, z: 0 }, { reach: 1, down: 0, up: 1 }).length, 18);
+  // Underground in stone with nothing dug: nothing to ask.
+  assert.deepEqual(ghostSuspects(() => true, { x: 0, y: 0, z: 0 }), []);
+});
+
+test('three put-backs in two seconds in one place: I am held', () => {
+  const at = { x: 1379.5, y: 17.8, z: 825.7 };
+  const puts = new PutBacks();
+  // As in the logbook: 32.8, 33.2, 33.6 seconds, the same place each time.
+  puts.note(32_800, at);
+  assert.equal(puts.held(32_800), false, 'once is a step the server did not like');
+  puts.note(33_200, at);
+  assert.equal(puts.held(33_200), false, 'twice is not yet');
+  puts.note(33_600, { ...at, x: 1379.4 });
+  assert.equal(puts.held(33_600), true);
+  // Three put-backs spread over more than two seconds are not held.
+  const slow = new PutBacks();
+  slow.note(0, at);
+  slow.note(1500, at);
+  slow.note(3000, at);
+  assert.equal(slow.held(3000), false);
+  // Three in different places: the server put me back on a walk that went on, not held.
+  const moving = new PutBacks();
+  moving.note(0, at);
+  moving.note(400, { ...at, x: at.x + 1 });
+  moving.note(800, { ...at, x: at.x + 2 });
+  assert.equal(moving.held(800), false, 'the first and the last are two blocks apart');
+  // Held, and then no more put-backs: two seconds later it is over.
+  assert.equal(puts.held(35_700), false);
+});
+
+test('after asking, quiet for four seconds; after five askings, quiet until the next walk', () => {
+  const at = { x: 10.5, y: 64, z: 10.5 };
+  const puts = new PutBacks();
+  const thrice = (t) => { puts.note(t, at); puts.note(t + 300, at); puts.note(t + 600, at); return t + 600; };
+  let t = thrice(0);
+  assert.equal(puts.held(t), true);
+  puts.mended(t);
+  // The server goes on putting me back while the path is planned again: no asking yet.
+  t = thrice(t + 100);
+  assert.equal(puts.held(t), false, 'within four seconds of asking');
+  // Still held after the quiet: asked again.
+  t = thrice(t + 4000);
+  assert.equal(puts.held(t), true);
+  puts.mended(t);
+  for (let i = 3; i <= 5; i++) {
+    t = thrice(t + 4000);
+    assert.equal(puts.held(t), true, `asking number ${i}`);
+    puts.mended(t);
+  }
+  // Five askings did not help: whatever holds me, it is not a ghost.
+  t = thrice(t + 4000);
+  assert.equal(puts.held(t), false);
+  t = thrice(t + 60_000);
+  assert.equal(puts.held(t), false, 'not a minute later either');
+  // A new walk begins afresh.
+  puts.reset();
+  t = thrice(t + 1000);
+  assert.equal(puts.held(t), true);
 });
 
 test('a gift is given when it is taken', () => {

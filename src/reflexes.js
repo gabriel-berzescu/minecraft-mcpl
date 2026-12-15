@@ -218,6 +218,130 @@ export function nearGoal(landings, goalLevel) {
 }
 
 /**
+ * The landings that do not take me past where I am going. A jump off a perch is for coming down to
+ * a goal that lies below it. On 2026-12-15, in a broken corridor of an abandoned mine, a walk found
+ * no way to a place one block above me, and the body, "stranded" on its stretch of planks, jumped
+ * twelve blocks down a shaft, away from where it was going; an hour later, seven more. A landing
+ * more than three blocks under the goal's ground level is no way there. Goal level unknown: all of
+ * them, as before.
+ * @param landings as for chooseLeap, each with y: the level I would stand at after landing
+ */
+export function notPastGoal(landings, goalLevel) {
+  if (!Number.isFinite(goalLevel)) return landings;
+  return landings.filter((l) => l.y >= goalLevel - 3);
+}
+
+/**
+ * My own air, and nobody else's. mineflayer 4.39 sets bot.oxygenLevel from the air of whichever
+ * entity the server last sent word about (its entities plugin reads air_supply without looking at
+ * whose it is): a friend diving thirty blocks off, a squid. On 2026-12-15 the reading ran down to
+ * 9 while I stood on dry planks and the server counted my air full, and at the next water the body
+ * said it was running out of air and swam up. From here on the reading is what the server says of
+ * me alone (key 1 of my own entity's metadata), and nothing else can set it.
+ * @returns a function that takes the listeners off again
+ */
+export function keepOwnAir(bot) {
+  let own = 20;
+  const onMeta = (packet) => {
+    if (!bot.entity || packet?.entityId !== bot.entity.id) return;
+    for (const m of packet.metadata ?? []) if (m.key === 1 && typeof m.value === 'number') own = Math.max(0, Math.round(m.value / 15));
+  };
+  // A new life begins with full lungs, and the server does not always say so.
+  const full = () => { own = 20; };
+  bot._client.on('entity_metadata', onMeta);
+  bot.on('respawn', full);
+  Object.defineProperty(bot, 'oxygenLevel', { configurable: true, enumerable: true, get: () => own, set: () => {} });
+  return () => {
+    bot._client.removeListener('entity_metadata', onMeta);
+    bot.removeListener('respawn', full);
+  };
+}
+
+/**
+ * Which hand a harmless use-click can go out with, to ask the server what stands in a cell: the
+ * server answers every use-click on a block with the block's true state. mineflayer's dig puts air
+ * into my picture of the world when its own timer ends, whether the server broke the block or not,
+ * and on 2026-12-15 my legs jumped into such a ghost cell for forty seconds while the server put me
+ * back; one round of clicks around me brought the dirt back into my picture, and the walk went on.
+ * The off hand when it is empty: nothing is placed, nothing is used. Otherwise the main hand when it
+ * is empty or holds a pickaxe or a sword, which do nothing to a block. Anything else would act (a
+ * block is placed, a shovel makes a path, an axe strips a log, a hoe tills, a bucket pours), and
+ * then I do not ask at all.
+ * @returns 1 (off hand), 0 (main hand) or null
+ */
+export function askingHand(heldName, offHandName) {
+  if (!offHandName) return 1;
+  if (!heldName || /_(pickaxe|sword)$/.test(heldName)) return 0;
+  return null;
+}
+
+/**
+ * The cells around me where a ghost could stand: every cell I take for free within `reach` of my
+ * feet's cell across, from `down` below to `up` above, nearest first, at most `most`. Cells I do not
+ * know (not loaded: isSolid gives null or undefined) are left out, like the ones I see as solid.
+ * @param isSolid (x, y, z) => true, false, or null when unknown
+ * @param feet my feet's position; its cell is taken
+ * @returns [{ x, y, z }]
+ */
+export function ghostSuspects(isSolid, feet, { reach = 2, down = 1, up = 3, most = 80 } = {}) {
+  const fx = Math.floor(feet.x), fy = Math.floor(feet.y), fz = Math.floor(feet.z);
+  const cells = [];
+  for (let dy = -down; dy <= up; dy++) {
+    for (let dx = -reach; dx <= reach; dx++) {
+      for (let dz = -reach; dz <= reach; dz++) {
+        const x = fx + dx, y = fy + dy, z = fz + dz;
+        if (isSolid(x, y, z) !== false) continue;
+        cells.push({ x, y, z, d: dx * dx + dy * dy + dz * dz });
+      }
+    }
+  }
+  cells.sort((a, b) => a.d - b.d);
+  return cells.slice(0, most).map(({ x, y, z }) => ({ x, y, z }));
+}
+
+/**
+ * Am I being held? The server putting me back now and then is a step it did not like; three times
+ * within two seconds in the same place (all within 1.5 blocks of each other) is my legs walking into
+ * something only the server sees, as on 2026-12-15, a few times a second for forty seconds. After I
+ * have asked about the cells around me (mended), four seconds of quiet, for the path to be planned
+ * again; after five askings in one walk, asking does not help, and I stop until the next walk.
+ * The clock is the caller's (ms).
+ */
+export class PutBacks {
+  constructor({ times = 3, within = 2000, near = 1.5, quiet = 4000, mends = 5 } = {}) {
+    Object.assign(this, { times, within, near, quiet, limit: mends });
+    this.reset();
+  }
+
+  reset() {
+    this.puts = [];
+    this.mends = 0;
+    this.quietUntil = -Infinity;
+  }
+
+  /** The server put me at `position` ({ x, y, z }). */
+  note(now, position) {
+    this.puts.push({ at: now, p: { x: position.x, y: position.y, z: position.z } });
+    this.puts = this.puts.filter((put) => now - put.at <= this.within);
+  }
+
+  held(now) {
+    if (this.mends >= this.limit || now < this.quietUntil) return false;
+    const recent = this.puts.filter((put) => now - put.at <= this.within);
+    if (recent.length < this.times) return false;
+    const far = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z) > this.near;
+    return recent.every((a) => recent.every((b) => !far(a.p, b.p)));
+  }
+
+  /** I asked. The put-backs so far are answered. */
+  mended(now) {
+    this.mends++;
+    this.quietUntil = now + this.quiet;
+    this.puts = [];
+  }
+}
+
+/**
  * What became of a gift, in a line for the job's result. A gift is given when it is taken:
  * tossed at someone's feet it may lie there, and whoever walks across it first has it (once that
  * was me, walking off).
