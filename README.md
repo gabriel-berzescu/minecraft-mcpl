@@ -809,6 +809,21 @@ whenever the computer changes network, and it did three times in two days.
     Put back three times in one place during a walk, the body use-clicks the
     free cells around it with a hand that does nothing, the server answers
     each click with the cell's true state, and the walk goes on.
+20. **The edge of lava.** The planner will not stand in lava, but it walks
+    along its very edge, and a diagonal step needs only one of its two
+    corners free: the other may be lava. A body 0.6 wide that is seldom in
+    the middle of its cell has its edge in the lava on such a step. In the
+    Nether that cost seven health the first time and a life the second, at
+    the same pool. A cell with lava in any of the eight cells around it, at
+    its level or one above, is now no step at all, and a shore with lava one
+    block down is a dear one (`lavaCost`).
+21. **A running jump over an abyss.** The planner counts a jump across a
+    ditch and a jump across a chasm as the same step, and a jump that fails
+    (a hand busy with food, a server that puts the body back) ends wherever
+    the gap ends: seventeen blocks down the well of a stair the walk had
+    just dug, to 3 health. The path that led into the lava had five such
+    jumps. Running jumps are off until the body can tell a shallow gap from
+    a deep one.
 
 ## Limits
 

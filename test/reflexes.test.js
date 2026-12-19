@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { EventEmitter } from 'node:events';
-import { NEUTRAL, mayStrike, outmatched, settlePassengers, skinSource, deckUnder, staleAfterClose, endEveryTick, entityClick, raining, fallCost, chooseLeap, nearGoal, notPastGoal, keepOwnAir, askingHand, ghostSuspects, PutBacks, giftReport, tossRange, tossPitch } from '../src/reflexes.js';
+import { NEUTRAL, mayStrike, outmatched, settlePassengers, skinSource, deckUnder, staleAfterClose, endEveryTick, entityClick, raining, fallCost, chooseLeap, nearGoal, notPastGoal, keepOwnAir, lavaCost, LAVA_TOUCH, LAVA_SHORE,askingHand, ghostSuspects, PutBacks, giftReport, tossRange, tossPitch } from '../src/reflexes.js';
 import { Textures } from '../src/see/textures.js';
 
 test('the body does not start a fight with what leaves it alone', () => {
@@ -243,6 +243,27 @@ test('a jump off a perch never takes me past where I am going', () => {
   assert.equal(notPastGoal([at(13, 16)], null).length, 1);
   // And with nothing left, there is no jump at all.
   assert.equal(chooseLeap(notPastGoal([at(13, 16)], 30), 20), null);
+});
+
+test('no step where my body would touch lava', () => {
+  const pool = new Set(['-223,46,96', '-224,46,96', '-225,46,97']);
+  const isLava = (x, y, z) => pool.has(`${x},${y},${z}`);
+  // The cell I died in: the pool lies diagonally beside it, at my feet's level.
+  assert.equal(lavaCost(isLava, -222, 46, 97), LAVA_TOUCH);
+  // Straight beside it, and standing a block lower with the lava at my head: the same.
+  assert.equal(lavaCost(isLava, -222, 46, 96), LAVA_TOUCH);
+  assert.equal(lavaCost(isLava, -222, 45, 97), LAVA_TOUCH);
+  // Two cells off I do not reach it.
+  assert.equal(lavaCost(isLava, -221, 46, 97), 0);
+  assert.equal(lavaCost(isLava, -222, 46, 98), 0);
+  // On a shore, the lava one block down beside me: dear, but a way.
+  assert.equal(lavaCost(isLava, -222, 47, 97), LAVA_SHORE);
+  // Two blocks above it, and with no lava about: nothing.
+  assert.equal(lavaCost(isLava, -222, 48, 97), 0);
+  assert.equal(lavaCost(() => false, 0, 64, 0), 0);
+  // The planner gives up a step that costs more than 100: touching must be over that with the step's own cost.
+  assert.ok(LAVA_TOUCH + 1 > 100);
+  assert.ok(LAVA_SHORE < 100);
 });
 
 test('the air I am told about is my own', () => {

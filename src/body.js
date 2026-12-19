@@ -11,7 +11,7 @@ import { mkdirSync, existsSync, writeFileSync, readFileSync, rmSync } from 'node
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { whereFrom, xyz, clock, isHostile } from './look.js';
-import { mayStrike, outmatched, settlePassengers, skinSource, deckUnder, staleAfterClose, endEveryTick, entityClick, raining, chooseLeap, nearGoal, notPastGoal, keepOwnAir, askingHand, ghostSuspects, PutBacks, LEAP_HAZARDS, giftReport, tossPitch } from './reflexes.js';
+import { mayStrike, outmatched, settlePassengers, skinSource, deckUnder, staleAfterClose, endEveryTick, entityClick, raining, chooseLeap, nearGoal, notPastGoal, keepOwnAir, lavaCost, askingHand, ghostSuspects, PutBacks, LEAP_HAZARDS, giftReport, tossPitch } from './reflexes.js';
 import { Maps } from './maps.js';
 import { Locator, fixFrom, toward, tellFix } from './locator.js';
 import { Logbook, attach } from './logbook.js';
@@ -941,7 +941,13 @@ export class Body {
     const m = new Movements(bot);
     m.canDig = dig;
     m.allow1by1towers = build;
-    m.allowParkour = true;
+    // No running jumps across gaps. The planner counts a jump over a ditch and a jump over an
+    // abyss as the same step, and when the jump fails (a hand busy with food, a server that puts
+    // me back) the fall is whatever lies below: on 2026-12-19 it planned one across the well of
+    // the stair it had just dug, and I fell seventeen blocks down my own stair, to 3 health.
+    // The path that took me into lava that day had five of them. Off until I can tell it which
+    // gaps are shallow.
+    m.allowParkour = false;
     m.allowSprinting = true;
     // The pathfinder's own door handling does not work on this version: with
     // it on, a path through a door is searched for until it times out. Off,
@@ -953,6 +959,28 @@ export class Body {
     // 20 health; on another difficulty that is a death. Three blocks is the most that does not hurt.
     m.infiniteLiquidDropdownDistance = false;
     m.maxDropDown = 3;
+    // Not along the edge of lava (lavaCost: I died of a diagonal step past a pool, 2026-12-19).
+    // One walk looks at the same cells again and again, so what a cell costs is kept for the walk.
+    const lava = bot.registry.blocksByName.lava;
+    if (lava) {
+      const isLava = (x, y, z) => {
+        const id = bot.world.getBlockStateId(new Vec3(x, y, z));
+        return id >= lava.minStateId && id <= lava.maxStateId;
+      };
+      const known = new Map();
+      m.exclusionAreasStep.push((block) => {
+        const p = block?.position;
+        if (!p) return 0; // a cell that is not loaded: the planner will not step there anyway
+        const key = `${p.x},${p.y},${p.z}`;
+        let cost = known.get(key);
+        if (cost === undefined) {
+          if (known.size > 50_000) known.clear();
+          cost = lavaCost(isLava, p.x, p.y, p.z);
+          known.set(key, cost);
+        }
+        return cost;
+      });
+    }
     if (!build) m.scafoldingBlocks = [];
     if (dig) {
       // Digging a way through is for the ground, never for what someone

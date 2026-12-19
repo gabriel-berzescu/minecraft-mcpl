@@ -231,6 +231,34 @@ export function notPastGoal(landings, goalLevel) {
   return landings.filter((l) => l.y >= goalLevel - 3);
 }
 
+/** What a step costs beside lava: touching it is over the planner's limit of 100, so no step at all. */
+export const LAVA_TOUCH = 100;
+/** A step along a shore, lava one block down beside me: taken only when the way round is long. */
+export const LAVA_SHORE = 8;
+
+/**
+ * What a step into a cell costs for the lava around it. The planner will not stand in lava, but
+ * it walks along its very edge, and a diagonal step needs only one of its two corners free: the
+ * other may be lava. My body is 0.6 wide and is seldom in the middle of its cell while it moves,
+ * so on such a step its edge is in the lava. On 2026-12-19, in the Nether, a walk took me twice
+ * past the same pool (lava in the cell diagonally beside my path, at my feet's level): the first
+ * time it cost 7 health and I took it for an enderman; the second time I died there, with a
+ * friend's golden boots on. So: lava in any of the eight cells around this one, at its level or
+ * one above, and I do not step here; lava one block down beside it, and the step is dear.
+ * @param isLava (x, y, z) => boolean
+ * @returns 0, LAVA_SHORE or LAVA_TOUCH
+ */
+export function lavaCost(isLava, x, y, z) {
+  let shore = false;
+  for (let dx = -1; dx <= 1; dx++) {
+    for (let dz = -1; dz <= 1; dz++) {
+      if (isLava(x + dx, y, z + dz) || isLava(x + dx, y + 1, z + dz)) return LAVA_TOUCH;
+      if (isLava(x + dx, y - 1, z + dz)) shore = true;
+    }
+  }
+  return shore ? LAVA_SHORE : 0;
+}
+
 /**
  * My own air, and nobody else's. mineflayer 4.39 sets bot.oxygenLevel from the air of whichever
  * entity the server last sent word about (its entities plugin reads air_supply without looking at
